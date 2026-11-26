@@ -1,0 +1,40 @@
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+.vite/
+.cache/
+playwright-report/
+test-results/
+playwright/.auth/
+
+# Credentials and local state
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+.aws/
+.reset/
+.vscode/
+.idea/
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+
+# Internal project material
+AGENTS.md
+PROJECT_CONTEXT.md
+TECHNICAL_SPEC.md
+STATUS.md
+HANDOFF.md
+.agents/
+.codex/
+reset-codex.zip

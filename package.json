@@ -1,0 +1,33 @@
+{
+  "name": "reset-studio",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "concurrently -k \"npm run dev -w @reset/api\" \"npm run dev -w @reset/web\" \"npm run worker -w @reset/api\"",
+    "build": "npm run build -w @reset/web",
+    "lint": "eslint .",
+    "test": "vitest run --configLoader runner",
+    "e2e": "playwright test",
+    "seed": "npm run seed -w @reset/api",
+    "reset:demo": "node --env-file-if-exists=.env apps/api/src/reset-demo.js",
+    "test:contracts": "node --test tests/contracts.unit.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "eslint": "^9.39.0",
+    "eslint-plugin-vue": "^10.6.0",
+    "globals": "^16.5.0",
+    "concurrently": "^9.2.0",
+    "vitest": "^4.0.0",
+    "supertest": "^7.1.0",
+    "@playwright/test": "^1.56.0",
+    "mongodb-memory-server": "^10.2.0"
+  }
+}
