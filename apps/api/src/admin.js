@@ -107,7 +107,7 @@ admin.patch('/settings',async (req,res)=>{
 })
 admin.get('/integrations',async (_req,res)=>{
   const [integration,jobs]=await Promise.all([Integration.findOne({provider:'google'}).select('-credentials').lean(),Job.find({state:'failed'},'type state attempts updatedAt').sort({updatedAt:-1}).limit(25)])
-  res.json({payment:config.paystack?'Paystack test':'Local mock',email:config.resend?'Resend':'Local capture',calendar:integration?.connectedAt?'Google connected':config.googleId?'Google disconnected':'Local mock',calendarId:integration?.calendarId,failedJobs:jobs,writable:config.adminWrites})
+  res.json({payment:config.paystack?'Paystack test':'Local mock',email:config.resend?'Resend test destinations':config.secure?'Disabled':'Local capture',calendar:integration?.connectedAt?'Google connected':config.googleId?'Google disconnected':'Local mock',calendarId:integration?.calendarId,failedJobs:jobs,writable:config.adminWrites})
 })
 admin.get('/integrations/google/status',async (_req,res)=>{
   const item=await Integration.findOne({provider:'google'}).select('calendarId connectedAt')

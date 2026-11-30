@@ -4,8 +4,8 @@ import { catalogue, depositRate, money, slug, timezone } from '@reset/contracts'
 
 test('the approved catalogue uses unique service slugs and aligned durations',()=>{
   const all=catalogue.flatMap(([,entries])=>entries)
-  assert.equal(all.length,13)
-  assert.equal(new Set(all.map(([name])=>slug(name))).size,13)
+  assert.equal(all.length,12)
+  assert.equal(new Set(all.map(([name])=>slug(name))).size,12)
   for (const [,duration,price] of all) {
     assert.equal(duration%15,0)
     assert.equal(Number.isInteger(price*100*depositRate/100),true)

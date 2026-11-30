@@ -68,6 +68,11 @@
   .people-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:1rem;margin-top:1.5rem}
   .people-grid article {border-top:1px solid #a89a88;padding:1.15rem .3rem}
   .people-grid p {margin-top:.65rem}
+  .specialist-heading {display:flex;align-items:center;gap:.7rem}
+  .specialist-avatar {position:relative;flex:0 0 2.65rem;aspect-ratio:1;overflow:hidden;border-radius:50%;background:#e8e2d8;color:#5f5548}
+  .specialist-avatar::before,.specialist-avatar::after {content:"";position:absolute;left:50%;translate:-50% 0;background:currentColor}
+  .specialist-avatar::before {top:.55rem;width:.66rem;height:.66rem;border-radius:50%}
+  .specialist-avatar::after {bottom:.53rem;width:1.28rem;height:.75rem;border-radius:.75rem .75rem .25rem .25rem}
   .booking-band {background:#d5ccbe}
   .site-footer {background:#25231e;color:#f2efe8;padding-block:2.4rem 1.3rem}
   .site-footer .brand span {color:#bfc5ad}
@@ -79,6 +84,23 @@
   .interior {min-height:55vh}
   .interior > :is(p,h2,h3,nav,form,button,dl,figure,.actions,.section-head) {margin-top:1.15rem}
   .interior h1 {margin-block:.35rem 1rem}
+  .contact-page {padding-block:clamp(2.5rem,5vw,4.75rem)}
+  .contact-intro {border-bottom:1px solid #bdb3a4;padding-bottom:clamp(1.25rem,3vw,2rem);margin-bottom:clamp(1.5rem,3vw,2.5rem)}
+  .contact-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(1.25rem,4vw,4rem);align-items:start}
+  .contact-info {padding-block:clamp(.5rem,2vw,1.5rem)}
+  .contact-info h2,.contact-booking h2 {font-size:clamp(1.65rem,3vw,2.4rem)}
+  .contact-hours p {margin-top:.5rem}
+  .contact-methods {margin-top:1.5rem;border-top:1px solid #bdb3a4}
+  .contact-methods > div {display:grid;grid-template-columns:4.2rem minmax(0,1fr);gap:.5rem;align-items:baseline;border-bottom:1px solid #bdb3a4;padding-block:.72rem}
+  .contact-methods dt {font-size:.88rem;font-weight:600}
+  .contact-methods dd {overflow-wrap:anywhere}
+  .contact-note {font-size:.85rem;color:#51483b}
+  .contact-form {margin-top:1.65rem}
+  .contact-info > p {margin-top:1rem}
+  .contact-booking {background:#e8e2d8;border:1px solid #d5ccbe}
+  .contact-booking img {width:100%;height:clamp(8.5rem,19vw,14rem);object-fit:cover;object-position:center 56%;display:block}
+  .contact-booking-copy {padding:clamp(1rem,3vw,1.8rem)}
+  .contact-booking-copy p {margin-block:.65rem 1.1rem}
   .interior-photo {max-width:64rem;margin-bottom:2rem}
   .interior-photo img {width:100%;max-height:32rem;object-fit:cover}
   .chips {display:flex;gap:.45rem;flex-wrap:wrap}
@@ -124,7 +146,7 @@
   .header-book {font-size:.8rem;gap:.4rem}
   .site-header nav {display:none;order:4;width:100%;flex-wrap:wrap;gap:.3rem 1rem}
   .site-header nav.open {display:flex}
-  .hero,.studio-intro,.booking-grid {grid-template-columns:1fr}
+  .hero,.studio-intro,.booking-grid,.contact-grid {grid-template-columns:1fr}
   .hero {padding-top:.35rem;gap:0}
   .hero-copy {padding:1.8rem 0}
   .hero-photo {min-height:clamp(14rem,58vw,23rem)}

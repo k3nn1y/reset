@@ -9,7 +9,7 @@ Reset is a full-stack portfolio project for a fictional grooming and wellness st
 - Create an account, verify its email, recover its password, and view upcoming appointments and history.
 - Use a local admin account to inspect appointments, schedules, services, integration status, and audit history. Enable admin writes explicitly in a private local environment to try changes.
 
-Use fictional details such as an email address ending in `.test`.
+Use fictional details such as an email address ending in `.test` for local capture. The Contact form queues fictional messages for local capture or the Resend simulator. The page lists the Resend delivery simulator.
 
 ## Architecture
 
@@ -68,7 +68,7 @@ The API suite creates a temporary MongoDB database and tests concurrent booking,
 | Integration | Local default | Credentialed adapter |
 | --- | --- | --- |
 | Payments | Simulated deposits and refunds | Paystack test mode |
-| Email | File capture | Resend |
+| Email | File capture | Resend delivery simulators |
 | Calendar | Simulated sync status | Google OAuth and one-way event sync |
 
 Credentialed adapters are implemented and require end-to-end verification. Changes made directly in Google Calendar do not affect studio availability. Ordinary cancellation refunds require studio review. A hosted demo needs HTTPS, isolated fictional data, and independent server-side secrets.

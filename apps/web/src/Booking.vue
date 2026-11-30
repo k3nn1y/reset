@@ -1,10 +1,11 @@
 <script setup>
 defineOptions({name:'BookingPage'})
 import { computed,onMounted,onUnmounted,ref,watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute,useRouter } from 'vue-router'
 import { depositRate,money } from '@reset/contracts'
 import { formatDate,formatTime,labels,lagosDate,request,session } from './api.js'
 const route=useRoute()
+const router=useRouter()
 const store=session()
 const services=ref([]), people=ref([]), rules=ref(null)
 const serviceId=ref(''), specialistId=ref(''), date=ref(lagosDate()), choice=ref(null)
@@ -122,11 +123,16 @@ function restart() {
   loadTimes()
 }
 function selectTime(time) { choice.value=time;holdKey=null }
+function goBack() {
+  if (router.options.history.state.back) router.back()
+  else router.replace('/services')
+}
 onMounted(()=>{load();ticker=setInterval(()=>{now.value=Date.now()},1000)})
 onUnmounted(()=>{disposed=true;clearInterval(ticker);clearTimeout(poller);controller?.abort()})
 </script>
 <template>
   <section class="wrap section interior">
+    <button class="text-link" type="button" @click="goBack"><span aria-hidden="true">←&nbsp;</span>Back</button>
     <h1>Book a visit</h1>
     <p class="notice"><strong>Demo payments only.</strong> Use fictional contact details and test payment information. Times are in West Africa Time.</p>
     <p v-if="error" role="alert" class="error">{{error}}</p>

@@ -1,6 +1,7 @@
 <script setup>
 import { ref,watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { studioLocation } from '@reset/contracts'
 import { session } from './api.js'
 const route=useRoute()
 const store=session()
@@ -28,8 +29,8 @@ watch(()=>route.path,()=>{open.value=false})
   <footer class="site-footer">
     <div class="wrap footer-grid">
       <div><RouterLink class="brand" to="/">reset<span>.</span></RouterLink><p>Care, considered.</p></div>
-      <div><strong>Studio</strong><p>Abuja, Nigeria<br>Daily, 09:00–20:00 WAT</p></div>
-      <div><strong>Explore</strong><p><RouterLink to="/services">Service menu</RouterLink><br><RouterLink to="/contact">Contact</RouterLink></p></div>
+      <div><strong>Studio</strong><p>{{studioLocation}}<br>Daily, 09:00–20:00 WAT</p></div>
+      <div><strong>Explore</strong><p><RouterLink to="/services">Services</RouterLink><br><RouterLink to="/contact">Contact</RouterLink></p></div>
     </div>
     <div class="wrap footer-note">A fictional studio and portfolio demonstration.</div>
   </footer>

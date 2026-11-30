@@ -24,7 +24,7 @@ export const Appointment = model('Appointment',{
 },[[{specialist:1,start:1},{}],[{status:1,holdExpiresAt:1},{}]])
 export const Lock = model('SlotLock',{specialistId:oid,slotStart:Date,appointmentId:{type:oid,index:true},expiresAt:Date},[[{specialistId:1,slotStart:1},{unique:true}]])
 export const Payment = model('Payment',{appointment:{type:oid,unique:true},reference:{type:String,unique:true},amountKobo:integer(1),currency:{type:String,enum:['NGN']},provider:{type:String,enum:['mock','paystack','studio']},status:{type:String,enum:['pending','paid','refund_pending','refunded','review']},checkoutUrl:String,refundId:String})
-export const Job = model('Job',{type:String,key:{type:String,unique:true},payload:Schema.Types.Mixed,state:{type:String,enum:['queued','running','done','failed'],default:'queued'},attempts:{type:Number,default:0},nextRun:{type:Date,default:Date.now},leaseUntil:Date,leaseId:String},[[{state:1,nextRun:1,leaseUntil:1},{}]])
+export const Job = model('Job',{type:String,key:{type:String,unique:true},payload:Schema.Types.Mixed,state:{type:String,enum:['queued','running','done','failed'],default:'queued'},attempts:{type:Number,default:0},nextRun:{type:Date,default:Date.now},leaseUntil:Date,leaseId:String,emailStatus:{type:String,enum:['captured','accepted','suppressed']},emailProviderId:String},[[{state:1,nextRun:1,leaseUntil:1},{}]])
 export const Integration = model('Integration',{provider:{type:String,unique:true},credentials:String,calendarId:String,connectedAt:Date})
 export const Audit = model('AuditLog',{actor:oid,action:String,entity:oid,metadata:Schema.Types.Mixed})
 export const Settings = model('Setting',{key:{type:String,unique:true},leadHours:Number,horizonDays:Number,changeHours:Number,refundPolicy:String})

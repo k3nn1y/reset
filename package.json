@@ -17,7 +17,8 @@
     "e2e": "playwright test",
     "seed": "npm run seed -w @reset/api",
     "reset:demo": "node --env-file-if-exists=.env apps/api/src/reset-demo.js",
-    "test:contracts": "node --test tests/contracts.unit.js"
+    "test:contracts": "node --test tests/contracts.unit.js",
+    "test:resend": "node --env-file-if-exists=.env apps/api/src/test-resend.js"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

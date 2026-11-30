@@ -18,6 +18,19 @@ Confirm, reschedule, and cancel a fictional appointment. Verify a single stable 
 
 ## Email
 
-With `RESEND_API_KEY` unset, the worker writes JSON lines to the ignored `.reset/mail.jsonl`. Open captured verification, password-reset, and booking-management links locally. The capture contains private demo capabilities and should stay local.
+The worker supports local capture and Resend simulator mode. With no `RESEND_API_KEY`, local development writes messages to the ignored `.reset/mail.jsonl`. Set `MOCK_MAIL_FILE` to override that path. Captured test messages include private links for verification, password reset, and guest management. Keep the file local and use fictional records. Without a key in production, the worker suppresses email instead of writing local files.
 
-To test Resend intentionally, set `RESEND_API_KEY` and `EMAIL_FROM`. Verify a sender domain or use Resend’s onboarding sender with its authorized test recipient. Check verification, reset, confirmation, reschedule, cancellation and reminder delivery. The worker skips reminders whose send date already passed when the appointment was booked or whose version no longer matches. [Send email](https://resend.com/docs/api-reference/emails/send-email) · [Idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys)
+### Set up Resend for testing
+
+1. Create a [free Resend account](https://resend.com/pricing) and open [API Keys](https://resend.com/api-keys).
+2. Create a key with **Sending access** and store it in the project-root `.env` as `RESEND_API_KEY`. Set `EMAIL_FROM=onboarding@resend.dev`. Keep the key out of chat, frontend configuration, and source control.
+3. Run `npm run test:resend` to send three synthetic messages to Resend's delivered, bounced, and complained simulators. The command reports API acceptance and a message ID. Use that ID in the Resend Emails dashboard to inspect the simulated event.
+4. Restart the worker to test application jobs. Use a simulator address as the account or appointment email. Use local capture when you need to open the generated links and complete account flows yourself.
+
+The adapter allows only `delivered@resend.dev`, `bounced@resend.dev`, and `complained@resend.dev`. Other recipients are suppressed before any network request. Resend's test sender restricts sending to ordinary addresses without a verified domain. The worker records `accepted` when the provider returns an ID. The Resend dashboard shows subsequent event outcomes, and Reset does not currently ingest delivery webhooks. Webhook verification requires a separately approved public HTTPS endpoint.
+
+Resend mode submits over HTTPS and records job status and the provider ID in MongoDB. It does not read or write the mock email file, so it works on an ephemeral application filesystem. MongoDB remains the durable dependency. For real email delivery, verify a studio-controlled domain and review the simulator-only policy before changing it.
+
+[Resend test addresses](https://resend.com/docs/dashboard/emails/send-test-emails) · [API key permissions](https://resend.com/docs/dashboard/api-keys/introduction) · [Sending restrictions](https://resend.com/docs/api-reference/errors) · [Webhook setup](https://resend.com/features/webhooks)
+
+The Contact form uses the same worker. Enter a fictional .test address and message on /contact. In Resend mode, look up the subject "Reset demo contact message" in the Resend dashboard. The worker sends to the delivered simulator, and the form confirms queueing. In local capture mode, inspect the captured message instead. The submitted address is never a recipient or reply-to address.

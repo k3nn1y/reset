@@ -17,7 +17,14 @@ async function capture(message) {
   if (prior.split('\n').some((line)=>line.startsWith('{"idempotencyKey":'+JSON.stringify(message.idempotencyKey)+','))) return
   await appendFile(config.capture,JSON.stringify({idempotencyKey:message.idempotencyKey,...message})+'\n',{mode:0o600})
 }
-export const emailProvider={send:config.resend?resend:capture}
+export const emailProvider={
+  async send(message) {
+    if (config.resend) return resend(message)
+    if (config.secure) return {status:'suppressed'}
+    await capture(message)
+    return {status:'captured'}
+  }
+}
 async function mail(job) {
   const {id,token,guestToken,version}=job.payload
   let to,subject,text,target
@@ -41,7 +48,7 @@ async function mail(job) {
     target=link(guestLink?'/manage/'+id:'/account',guestLink?unseal(guestToken):null)
   }
   const html='<p>'+escape(text).replaceAll('\n','<br>')+'</p><p><a href="'+escape(target)+'">Open Reset</a></p>'
-  await emailProvider.send({to,subject,text:text+'\n'+target,html,idempotencyKey:job.key})
+  return emailProvider.send({to,subject,text:text+'\n'+target,html,idempotencyKey:job.key})
 }
 async function calendar(job) {
   const appointment=await Appointment.findById(job.payload.id)
@@ -112,16 +119,26 @@ async function revoke(job) {
   const response=await fetch('https://oauth2.googleapis.com/revoke',{method:'POST',body:new URLSearchParams({token:unseal(job.payload.credentials)}),signal:AbortSignal.timeout(12_000)})
   if (!response.ok && response.status!==400) throw new Error('Google revocation failed')
 }
+function contactMail(job) {
+  const {email,message}=JSON.parse(unseal(job.payload.submission))
+  const text='Demo contact form\nSubmitted as '+email+'\n\n'+message
+  return emailProvider.send({
+    to:'delivered@resend.dev',subject:'Reset demo contact message',
+    text,html:'<p>'+escape(text).replaceAll('\n','<br>')+'</p>',idempotencyKey:job.key
+  })
+}
+
 export async function runJob() {
   const now=new Date()
   const leaseId=randomUUID()
   const job=await Job.findOneAndUpdate({$or:[{state:'queued',nextRun:{$lte:now}},{state:'running',leaseUntil:{$lte:now}}]},{$set:{state:'running',leaseId,leaseUntil:new Date(+now+120_000)},$inc:{attempts:1}},{sort:{nextRun:1},returnDocument:'after'})
   if (!job) return false
-  const handlers={calendar,'verify-payment':verify,refund,'google-revoke':revoke}
+  const handlers={calendar,contact:contactMail,'verify-payment':verify,refund,'google-revoke':revoke}
   const filter={_id:job.id,leaseId}
   try {
-    await (handlers[job.type] || mail)(job)
-    await Job.updateOne(filter,{$set:{state:'done'},$unset:{leaseUntil:1,leaseId:1,payload:1}})
+    const delivery=await (handlers[job.type] || mail)(job)
+    const outcome=delivery ? {emailStatus:delivery.status,...(delivery.providerId?{emailProviderId:delivery.providerId}:{})} : {}
+    await Job.updateOne(filter,{$set:{state:'done',...outcome},$unset:{leaseUntil:1,leaseId:1,payload:1}})
   } catch {
     const terminal=job.attempts>=8
     await Job.updateOne(filter,{$set:{state:terminal?'failed':'queued',nextRun:new Date(Date.now()+Math.min(2**job.attempts*15000,3600_000))},$unset:{leaseUntil:1,leaseId:1}})

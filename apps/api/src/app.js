@@ -7,10 +7,10 @@ import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import { config } from './config.js'
 import { Appointment, Category, Service, Specialist, User } from './models.js'
-import { auth, name, objectId, parse, requireUser, sessionUser, userView } from './auth.js'
+import { auth, email, name, objectId, parse, requireUser, sessionUser, userView } from './auth.js'
 import { admin, bookingSchema, list, targetSchema } from './admin.js'
 import { appointmentView, attachGuest, availability, changeBooking, createBooking, owned, rescheduleAvailability } from './booking.js'
-import { mutate, policy, problem } from './core.js'
+import { enqueue, mutate, policy, problem, seal } from './core.js'
 import { payments } from './payments.js'
 export const app=express()
 app.disable('x-powered-by')
@@ -33,6 +33,24 @@ app.use(cookieParser())
 const api=express.Router()
 app.use('/api/v1',api)
 api.get('/health',(_req,res)=>res.json({ok:true}))
+const demoContact=z.object({
+  email:email.refine((value)=>value.endsWith('.test'),'Use a fictional email address ending in .test.'),
+  message:z.string().trim().min(1).max(1000)
+})
+const contactLimit=rateLimit({
+  windowMs:15*60_000,
+  limit:6,
+  handler:(_req,_res,next)=>next(problem(429,'rate_limited','Too many demo messages. Try again later.'))
+})
+api.post('/contact',contactLimit,async (req,res)=>{
+  req.body=parse(demoContact,req.body)
+  const result=await mutate(req,async (session)=>{
+    if (config.secure && !config.resend) return {status:'simulated'}
+    await enqueue('contact','contact:'+randomUUID(),{submission:seal(JSON.stringify(req.body))},session)
+    return {status:'queued'}
+  })
+  res.status(result.status==='queued'?202:200).json(result)
+})
 api.use(sessionUser)
 api.use('/auth',auth)
 api.get('/categories',async (_req,res)=>res.json(await Category.find({active:true}).sort({createdAt:1}).lean()))

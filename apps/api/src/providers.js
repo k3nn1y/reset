@@ -18,10 +18,22 @@ export const paystack = {
   refund(reference) { return pay('refund',{method:'POST',body:{transaction:reference}}) },
   checkRefund(id) { return pay('refund/'+encodeURIComponent(id)) }
 }
+export const resendTestRecipients = Object.freeze(['delivered@resend.dev','bounced@resend.dev','complained@resend.dev'])
+
 export async function resend({to,subject,html,text,idempotencyKey}) {
-  const result = await providerRequest('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+config.resend,'Idempotency-Key':idempotencyKey},body:{from:config.sender,to:[to],subject,html,text}})
-  if (result.status>=300 || !result.data?.id) throw new Error('Email delivery rejected')
+  const recipient=to.trim().toLowerCase()
+  if (!resendTestRecipients.includes(recipient)) return {status:'suppressed'}
+  const result = await providerRequest('https://api.resend.com/emails',{
+    method:'POST',
+    headers:{Authorization:'Bearer '+config.resend,'Idempotency-Key':idempotencyKey},
+    body:{from:config.sender,to:[recipient],subject,html,text}
+  })
+  if (result.status>=300 || typeof result.data?.id!=='string') {
+    throw Object.assign(new Error('Resend did not accept the email request'),{providerStatus:result.status})
+  }
+  return {status:'accepted',providerId:result.data.id}
 }
+
 export const googleScopes = ['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.calendarlist.readonly']
 export async function googleToken(body) {
   const response = await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({client_id:config.googleId,client_secret:config.googleSecret,...body}),signal:AbortSignal.timeout(12_000)})
