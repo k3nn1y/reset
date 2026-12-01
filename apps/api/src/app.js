@@ -12,6 +12,7 @@ import { admin, bookingSchema, list, targetSchema } from './admin.js'
 import { appointmentView, attachGuest, availability, changeBooking, createBooking, owned, rescheduleAvailability } from './booking.js'
 import { enqueue, mutate, policy, problem, seal } from './core.js'
 import { payments } from './payments.js'
+import { notifications } from './notifications.js'
 export const app=express()
 app.disable('x-powered-by')
 app.use((req,res,next)=>{
@@ -53,6 +54,7 @@ api.post('/contact',contactLimit,async (req,res)=>{
 })
 api.use(sessionUser)
 api.use('/auth',auth)
+api.use('/notifications',notifications)
 api.get('/categories',async (_req,res)=>res.json(await Category.find({active:true}).sort({createdAt:1}).lean()))
 api.get('/services',async (req,res)=>{
   const category=parse(z.string().max(120).optional(),req.query.category)
@@ -81,7 +83,8 @@ api.patch('/me',requireUser,async (req,res)=>{
   res.json(await mutate(req,async (session)=>userView(await User.findByIdAndUpdate(req.user.sub,{$set:req.body},{session,returnDocument:'after',runValidators:true}))))
 })
 api.get('/me/appointments',requireUser,async (req,res)=>{
-  const result=await list(Appointment,req.query,{customer:req.user.sub})
+  const filter={customer:req.user.sub,...(req.query.appointment?{_id:parse(objectId,req.query.appointment)}:{})}
+  const result=await list(Appointment,req.query,filter)
   res.json({...result,items:result.items.map(appointmentView)})
 })
 api.post('/appointments/hold',async (req,res)=>{

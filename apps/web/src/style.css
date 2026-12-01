@@ -121,6 +121,11 @@
   .fields fieldset {min-width:0;padding:.4rem 0}
   .fields legend {font-size:.94rem;font-weight:640;padding-bottom:.45rem}
   .compact {max-width:38rem;margin-block:1rem}
+  .sign-in-page {max-width:30rem;padding-block:clamp(2.5rem,6vw,5.5rem)}
+  .sign-in-page h1 {margin:0 0 1.5rem;text-align:center}
+  .sign-in-page > .panel {margin:0;padding:clamp(1.25rem,4vw,2rem);gap:1rem}
+  .sign-in-page > :is(.error,.notice) {margin:0 0 1rem}
+  .sign-in-page .panel > .button {width:100%}
   .time-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(6.8rem,1fr));gap:.35rem;max-height:24rem;overflow:auto;padding:.3rem}
   .time-option {position:relative}
   .time-option input {position:absolute;opacity:0;inset:0}
@@ -132,10 +137,27 @@
   .error {border-color:#90352b;background:#f4e4dd;color:#6c241c}
   .summary dl > div,.integration-list > div {display:flex;justify-content:space-between;align-items:baseline;gap:1rem;border-top:1px solid #c7bfb1;padding:.45rem 0}
   .summary dd,.integration-list dd {font-weight:650;text-align:right}
+  .notification-menu {position:relative;margin-left:auto}
+  .notification-bell {position:relative;display:grid;place-items:center;width:2.75rem;height:2.75rem;color:var(--color-walnut);cursor:pointer}
+  .notification-bell-icon {width:.9rem;height:.98rem;border:1.5px solid currentColor;border-radius:.54rem .54rem .18rem .18rem;position:relative}
+  .notification-bell-icon::after {content:"";position:absolute;left:50%;bottom:-.28rem;translate:-50% 0;width:.32rem;height:.13rem;border-radius:0 0 .18rem .18rem;background:currentColor}
+  .notification-count {position:absolute;top:.08rem;right:0;min-width:1.15rem;padding:.08rem .2rem;border-radius:1rem;background:var(--color-walnut);color:var(--color-ivory);font-size:.68rem;line-height:1rem}
+  .notification-panel {position:absolute;top:calc(100% + .35rem);right:0;width:min(22rem,calc(100vw - 2rem));z-index:10;box-shadow:0 .6rem 1.65rem #30251e22}
+  .notification-list {margin-block:.65rem;max-width:42rem}
+  .notification-list li {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.3rem 0;border-bottom:1px solid #c7bfb1}
+  .notification-list li button {flex:none}
+  .notification-list time {display:block;font-size:.8rem;margin-bottom:.3rem}
   .appointment {margin-block:.85rem}
   .appointment .section-head {align-items:baseline}
   .appointment .section-head strong {font-size:.85rem}
   .admin-list {margin:1rem 0;padding:0;border-top:1px solid #b6ab9b;list-style:none}
+  .admin-dialog {--dialog-inset:clamp(1rem,4vw,1.75rem);margin:auto;width:min(34rem,calc(100% - 2rem));max-height:calc(100dvh - 2rem);overflow:auto;padding:var(--dialog-inset) 0 0;border:1px solid #b6ab9b;background:var(--color-ivory);color:var(--color-charcoal)}
+  .admin-dialog-wide {width:min(44rem,calc(100% - 2rem))}
+  .admin-dialog::backdrop {background:#251e19a6}
+  .admin-dialog > :not(.panel,.modal-actions),.admin-dialog > .panel > :not(.modal-actions) {margin-inline:var(--dialog-inset);min-width:0}
+  .admin-dialog h2 {font-size:1.85rem;margin-bottom:1rem}
+  .modal-actions {justify-content:flex-end;position:sticky;bottom:0;z-index:1;background:var(--color-ivory);border-top:1px solid #c7bfb1;padding:.75rem var(--dialog-inset)}
+  .admin-dialog > .panel {padding:0;margin:0;border:0;background:transparent}
   .admin-list li {padding:.65rem .2rem;border-bottom:1px solid #b6ab9b;display:flex;justify-content:space-between;gap:.5rem 1rem;align-items:center;flex-wrap:wrap}
   .schedule-row {display:grid;gap:.65rem;border-top:1px solid #b6ab9b;padding-block:.65rem}
   .schedule-row .actions {align-items:end}
@@ -144,6 +166,9 @@
   .header-inner {flex-wrap:wrap;padding-block:.65rem}
   .menu-toggle {display:inline-flex;align-items:center;min-height:2.75rem;text-decoration:underline;margin-left:auto}
   .header-book {font-size:.8rem;gap:.4rem}
+  .notification-menu {margin-left:0;position:static}
+  .header-inner {position:relative}
+  .notification-panel {top:100%;right:0}
   .site-header nav {display:none;order:4;width:100%;flex-wrap:wrap;gap:.3rem 1rem}
   .site-header nav.open {display:flex}
   .hero,.studio-intro,.booking-grid,.contact-grid {grid-template-columns:1fr}

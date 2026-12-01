@@ -1150,6 +1150,14 @@
               "default": 25
             },
             "required": false
+          },
+          {
+            "name": "appointment",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -1526,7 +1534,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Verified payment state",
             "content": {
               "application/json": {
                 "schema": {
@@ -1537,9 +1545,11 @@
                       "enum": [
                         "pending",
                         "paid",
-                        "review",
+                        "failed",
+                        "abandoned",
                         "refund_pending",
-                        "refunded"
+                        "refunded",
+                        "review"
                       ]
                     },
                     "appointment": {
@@ -1648,10 +1658,17 @@
             "name": "x-paystack-signature",
             "in": "header",
             "schema": {
-              "type": "string",
-              "pattern": "^[a-fA-F0-9]{128}$"
+              "type": "string"
             },
-            "required": true
+            "required": false
+          },
+          {
+            "name": "Paystack-Signature",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "requestBody": {
@@ -1725,7 +1742,8 @@
           "502": {
             "$ref": "#/components/responses/E502"
           }
-        }
+        },
+        "description": "Uses the timestamped Paystack-Signature with a configured webhook signing secret, or x-paystack-signature with the test API key. Charge events are verified server-side."
       }
     },
     "/appointments/{id}/cancel": {
@@ -2064,7 +2082,26 @@
                     "items": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/Category"
+                        "allOf": [
+                          {
+                            "$ref": "#/components/schemas/Category"
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "activeServices": {
+                                "type": "integer"
+                              },
+                              "archivedServices": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "activeServices",
+                              "archivedServices"
+                            ]
+                          }
+                        ]
                       }
                     },
                     "page": {
@@ -3078,6 +3115,14 @@
               "default": 25
             },
             "required": false
+          },
+          {
+            "name": "appointment",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -4075,6 +4120,25 @@
                     },
                     "writable": {
                       "type": "boolean"
+                    },
+                    "calendarSync": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "_id": {
+                            "type": "string"
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "_id",
+                          "count"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -4143,6 +4207,9 @@
                     },
                     "calendarId": {
                       "type": "string"
+                    },
+                    "needsReconnect": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -4424,7 +4491,7 @@
         },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Calendar selected and reconciliation queued",
             "content": {
               "application/json": {
                 "schema": {
@@ -4432,10 +4499,15 @@
                   "properties": {
                     "calendarId": {
                       "type": "string"
+                    },
+                    "queued": {
+                      "type": "integer",
+                      "minimum": 0
                     }
                   },
                   "required": [
-                    "calendarId"
+                    "calendarId",
+                    "queued"
                   ]
                 }
               }
@@ -4695,6 +4767,489 @@
           },
           "500": {
             "$ref": "#/components/responses/E500"
+          }
+        }
+      }
+    },
+    "/notifications": {
+      "get": {
+        "summary": "List the authenticated user’s notifications",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "required": false
+          },
+          {
+            "name": "unread",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page of notifications",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "_id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "link": {
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "readAt": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "_id",
+                          "type",
+                          "title",
+                          "link",
+                          "createdAt"
+                        ]
+                      }
+                    },
+                    "page": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "unreadCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "page",
+                    "limit",
+                    "total",
+                    "unreadCount"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          }
+        }
+      }
+    },
+    "/notifications/read-all": {
+      "post": {
+        "summary": "Mark all of your notifications as read",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read state updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          }
+        }
+      }
+    },
+    "/notifications/{id}/read": {
+      "post": {
+        "summary": "Mark a notification as read",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read state updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          }
+        }
+      }
+    },
+    "/payments/{reference}/abandon": {
+      "post": {
+        "summary": "Release a checkout hold without confirming a payment",
+        "security": [
+          {
+            "Bearer": []
+          },
+          {
+            "Guest": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated checkout state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "paid",
+                        "failed",
+                        "abandoned",
+                        "refund_pending",
+                        "refunded",
+                        "review"
+                      ]
+                    },
+                    "appointment": {
+                      "$ref": "#/components/schemas/Appointment"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "appointment"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          }
+        }
+      }
+    },
+    "/admin/appointments/{id}/refund": {
+      "post": {
+        "summary": "Queue a full test deposit refund for a cancelled booking",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Test refund queued or previously reconciled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Appointment"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "paymentStatus": {
+                          "type": "string",
+                          "enum": [
+                            "pending",
+                            "paid",
+                            "failed",
+                            "abandoned",
+                            "refund_pending",
+                            "refunded",
+                            "review"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "paymentStatus"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
+          }
+        }
+      }
+    },
+    "/admin/services/{id}/permanent": {
+      "delete": {
+        "summary": "Delete a service unused by appointments and specialists",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Service deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
+          }
+        }
+      }
+    },
+    "/admin/categories/{id}/permanent": {
+      "delete": {
+        "summary": "Delete a category with no linked services",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Service deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "deleted": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "deleted"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "409": {
+            "$ref": "#/components/responses/E409"
           }
         }
       }

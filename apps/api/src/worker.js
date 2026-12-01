@@ -1,9 +1,12 @@
 import mongoose from 'mongoose'
-import { connect } from './models.js'
+import { Appointment, connect } from './models.js'
 import { config } from './config.js'
 import { runJob } from './jobs.js'
-import { expireHolds } from './booking.js'
+import { expireHolds, scheduleReminders } from './booking.js'
 await connect(config.mongo)
+for await (const appointment of Appointment.find({status:'confirmed',start:{$gt:new Date()}}).cursor()) {
+  await scheduleReminders(appointment)
+}
 let active=true
 let nextSweep=0
 for (const event of ['SIGINT','SIGTERM']) process.on(event,()=>{active=false})

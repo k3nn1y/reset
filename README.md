@@ -7,6 +7,7 @@ Reset is a full-stack portfolio project for a fictional grooming and wellness st
 - Browse the service catalogue and book as a guest or with an account. Choose a specialist or select any available specialist.
 - Hold an appointment for 15 minutes, simulate a 25% deposit, and manage the booking through an expiring guest link or the customer portal.
 - Create an account, verify its email, recover its password, and view upcoming appointments and history.
+- Follow booking, payment, refund, and reminder updates in your notification inbox.
 - Use a local admin account to inspect appointments, schedules, services, integration status, and audit history. Enable admin writes explicitly in a private local environment to try changes.
 
 Use fictional details such as an email address ending in `.test` for local capture. The Contact form queues fictional messages for local capture or the Resend simulator. The page lists the Resend delivery simulator.

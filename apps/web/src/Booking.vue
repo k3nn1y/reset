@@ -1,15 +1,16 @@
 <script setup>
 defineOptions({name:'BookingPage'})
 import { computed,onMounted,onUnmounted,ref,watch } from 'vue'
-import { useRoute,useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
+import BackButton from './BackButton.vue'
 import { depositRate,money } from '@reset/contracts'
 import { formatDate,formatTime,labels,lagosDate,request,session } from './api.js'
 const route=useRoute()
-const router=useRouter()
 const store=session()
 const services=ref([]), people=ref([]), rules=ref(null)
 const serviceId=ref(''), specialistId=ref(''), date=ref(lagosDate()), choice=ref(null)
 const times=ref([]), contact=ref({name:'',email:''}), appointment=ref(null), checkout=ref(null)
+const paymentStatus=ref(null), checkingPayment=ref(false)
 const busy=ref(false), looking=ref(false), error=ref(''), slotError=ref(''), now=ref(Date.now()), fetched=ref(false)
 const service=computed(()=>services.value.find((entry)=>entry._id===serviceId.value))
 const eligible=computed(()=>people.value.filter((entry)=>entry.services.includes(serviceId.value)))
@@ -19,7 +20,7 @@ const locked=computed(()=>appointment.value?.status==='pending_payment' && remai
 const latest=computed(()=>lagosDate(new Date(Date.now()+(rules.value?.horizonDays??30)*86_400_000)))
 const price=computed(()=>appointment.value?.snapshot.priceKobo ?? service.value?.priceKobo ?? 0)
 const deposit=computed(()=>appointment.value?.snapshot.depositKobo ?? Math.round(price.value*depositRate/100))
-let guest, ticker, poller, controller, holdKey, paymentKey, disposed=false
+let guest, ticker, poller, controller, holdKey, paymentKey, paymentPoll=0, disposed=false
 function fill(user) { if (user) contact.value={name:user.name,email:user.email} }
 watch(()=>store.user,fill,{immediate:true})
 watch(serviceId,()=>{if (!eligible.value.some((entry)=>entry._id===specialistId.value)) specialistId.value=''})
@@ -83,22 +84,52 @@ function begin() {
 function simulate() {
   return run(async ()=>{
     appointment.value=await request('/payments/'+checkout.value.reference+'/mock-complete',{method:'POST',body:{},guest})
-    sessionStorage.removeItem('reset-checkout')
+    finishCheckout()
   })
 }
-function startPoll() {
+function finishCheckout() {
+  if (guest) sessionStorage.setItem('reset-checkout',JSON.stringify({guest,appointment:appointment.value,checkout:checkout.value}))
+  else sessionStorage.removeItem('reset-checkout')
+}
+function acceptPaymentState(result) {
+  appointment.value=result.appointment
+  paymentStatus.value=result.status
+  if (result.status==='paid') finishCheckout()
+}
+function stopPoll() {
+  paymentPoll++
   clearTimeout(poller)
-  if (!checkout.value?.reference || disposed) return
+  checkingPayment.value=false
+}
+function startPoll() {
+  if (!checkout.value?.reference || disposed || checkingPayment.value) return
+  clearTimeout(poller)
+  const reference=checkout.value.reference
+  const current=++paymentPoll
   const poll=async ()=>{
+    checkingPayment.value=true
     try {
-      const result=await request('/payments/'+checkout.value.reference+'/status',{guest})
-      appointment.value=result.appointment
-      if (result.status!=='pending') {sessionStorage.removeItem('reset-checkout');return}
-      if (appointment.value.status==='expired') return
-    } catch(failure) { error.value=failure.message }
-    if (!disposed) poller=setTimeout(poll,4000)
+      const result=await request('/payments/'+reference+'/status',{guest})
+      if (current!==paymentPoll || disposed) return
+      acceptPaymentState(result)
+      if (!['pending','refund_pending'].includes(result.status) || (result.status==='pending' && appointment.value.status==='expired')) return
+    } catch(failure) {
+      if (current!==paymentPoll || disposed) return
+      error.value=failure.message
+      return
+    } finally {
+      if (current===paymentPoll) checkingPayment.value=false
+    }
+    poller=setTimeout(poll,4000)
   }
   poll()
+}
+function abandon() {
+  stopPoll()
+  return run(async ()=>{
+    const result=await request('/payments/'+checkout.value.reference+'/abandon',{method:'POST',guest})
+    acceptPaymentState(result)
+  })
 }
 function restorePayment() {
   let saved
@@ -111,10 +142,11 @@ function restorePayment() {
   guest=saved.guest
   appointment.value=saved.appointment
   checkout.value=saved.checkout
-  if (route.query.payment && checkout.value?.mode==='paystack') startPoll()
+  if (route.query.payment && checkout.value?.mode==='paystack' && appointment.value.status!=='confirmed') startPoll()
 }
 function restart() {
-  clearTimeout(poller)
+  stopPoll()
+  paymentStatus.value=null
   sessionStorage.removeItem('reset-checkout')
   appointment.value=null
   checkout.value=null
@@ -123,16 +155,12 @@ function restart() {
   loadTimes()
 }
 function selectTime(time) { choice.value=time;holdKey=null }
-function goBack() {
-  if (router.options.history.state.back) router.back()
-  else router.replace('/services')
-}
 onMounted(()=>{load();ticker=setInterval(()=>{now.value=Date.now()},1000)})
-onUnmounted(()=>{disposed=true;clearInterval(ticker);clearTimeout(poller);controller?.abort()})
+onUnmounted(()=>{disposed=true;clearInterval(ticker);stopPoll();controller?.abort()})
 </script>
 <template>
   <section class="wrap section interior">
-    <button class="text-link" type="button" @click="goBack"><span aria-hidden="true">←&nbsp;</span>Back</button>
+    <BackButton fallback="/services" />
     <h1>Book a visit</h1>
     <p class="notice"><strong>Demo payments only.</strong> Use fictional contact details and test payment information. Times are in West Africa Time.</p>
     <p v-if="error" role="alert" class="error">{{error}}</p>
@@ -160,21 +188,28 @@ onUnmounted(()=>{disposed=true;clearInterval(ticker);clearTimeout(poller);contro
           </template>
         </form>
         <template v-else>
-          <h2>{{appointment.status==='pending_payment'&&!remaining?'Hold expired':labels[appointment.status]}}</h2>
+          <h2>{{paymentStatus==='failed'?'Deposit declined':paymentStatus==='abandoned'?'Checkout cancelled':appointment.status==='pending_payment'&&!remaining?'Hold expired':labels[appointment.status]}}</h2>
           <p>{{appointment.snapshot.name}} · {{formatDate.format(new Date(appointment.start))}} WAT</p>
           <template v-if="locked">
             <p>Your time is held for <strong>{{countdown}}</strong>. Confirmation follows server verification.</p>
             <button v-if="checkout?.mode==='mock'" class="button" :disabled="busy" @click="simulate">{{busy?'Verifying…':'Simulate deposit payment'}}</button>
             <button v-else class="button" :disabled="busy" @click="begin">{{busy?'Preparing checkout…':'Continue to demo deposit'}}</button>
-            <button v-if="checkout?.mode==='paystack'" class="text-link" :disabled="busy" @click="startPoll">Check payment status</button>
+            <button v-if="checkout?.mode==='paystack'" class="text-link" :disabled="busy || checkingPayment" @click="startPoll">{{checkingPayment?'Checking…':'Check payment status'}}</button>
           </template>
+          <button v-if="locked && checkout?.reference" type="button" class="text-link" :disabled="busy" @click="abandon">Cancel checkout</button>
+          <p v-if="paymentStatus==='failed'" role="status">The test payment was declined. Choose another time to try again.</p>
+          <p v-if="paymentStatus==='abandoned'" role="status">Your hold was released. If a payment was already submitted, check its status.</p>
+          <p v-if="paymentStatus==='refunded'" role="status">Your test deposit refund has been confirmed.</p>
+          <p v-else-if="paymentStatus==='refund_pending'" role="status">Your test deposit refund is being processed.</p>
           <p v-if="appointment.status==='confirmed'" role="status">Your appointment is confirmed. The remaining balance is due at the studio in this demo.</p>
           <p v-if="appointment.status==='payment_review'" role="status">Your payment is under review. The studio will reconcile the transaction.</p>
-          <p v-if="appointment.status==='expired' || (appointment.status==='pending_payment'&&!remaining)">Choose another time to continue. If you already paid, check the payment status before trying again.</p>
-          <button v-if="!locked && checkout?.mode==='paystack' && ['expired','pending_payment'].includes(appointment.status)" class="text-link" @click="startPoll">Check payment status</button>
-          <RouterLink v-if="appointment.status==='confirmed' && store.user" class="text-link" to="/account">View your appointments</RouterLink>
-          <RouterLink v-else-if="appointment.status==='confirmed' && guest" class="text-link" :to="{path:'/manage/'+appointment._id,hash:'#'+guest}">Manage this appointment</RouterLink>
-          <button v-if="!locked" class="text-link" @click="restart">Choose another time</button>
+          <p v-if="!['failed','abandoned'].includes(paymentStatus) && (appointment.status==='expired' || (appointment.status==='pending_payment'&&!remaining))">Choose another time to continue. If you already paid, check the payment status before trying again.</p>
+          <button v-if="!locked && checkout?.mode==='paystack' && (['expired','pending_payment'].includes(appointment.status) || paymentStatus==='refund_pending')" class="text-link" :disabled="checkingPayment" @click="startPoll">{{checkingPayment?'Checking…':'Check payment status'}}</button>
+          <div v-if="!locked" class="actions">
+            <RouterLink v-if="appointment.status==='confirmed' && store.user" class="text-link" to="/account">View your appointments</RouterLink>
+            <RouterLink v-else-if="appointment.status==='confirmed' && guest" class="text-link" :to="{path:'/manage/'+appointment._id,hash:'#'+guest}">Manage this appointment</RouterLink>
+            <button v-if="!locked" class="text-link" @click="restart">{{appointment.status==='confirmed'?'Book another visit':'Choose another time'}}</button>
+          </div>
         </template>
       </div>
       <aside class="panel summary">

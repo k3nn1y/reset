@@ -34,11 +34,16 @@ export async function resend({to,subject,html,text,idempotencyKey}) {
   return {status:'accepted',providerId:result.data.id}
 }
 
-export const googleScopes = ['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.calendarlist.readonly']
+export const googleScopes = ['https://www.googleapis.com/auth/calendar.events.owned','https://www.googleapis.com/auth/calendar.calendarlist.readonly']
 export async function googleToken(body) {
   const response = await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({client_id:config.googleId,client_secret:config.googleSecret,...body}),signal:AbortSignal.timeout(12_000)})
-  if (!response.ok) throw problem(502,'calendar_provider','Google could not authorise this calendar connection.')
-  return response.json()
+  const data=await response.json()
+  if (!response.ok) {
+    const error=problem(502,'calendar_provider','Google could not authorise this calendar connection.')
+    error.reconnect=data.error==='invalid_grant' && body.grant_type==='refresh_token'
+    throw error
+  }
+  return data
 }
 export function googleRequest(token,path,options={}) {
   return providerRequest('https://www.googleapis.com/calendar/v3/'+path,{...options,headers:{Authorization:'Bearer '+token}})

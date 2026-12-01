@@ -1,9 +1,16 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 const env = process.env
+const reminderHours=[...new Set((env.REMINDER_HOURS || '24,2').split(',').map(Number))].sort((a,b)=>b-a)
+if (reminderHours.length>8 || reminderHours.some((hours)=>!Number.isInteger(hours) || hours<1 || hours>168)) {
+  throw new Error('REMINDER_HOURS must contain up to eight whole-hour offsets from 1 to 168')
+}
 export const config = {
   mongo: env.MONGO_URI || 'mongodb://127.0.0.1:27017/reset?replicaSet=rs0',
   port: Number(env.PORT || 3000),
+  host: env.HOST || (env.NODE_ENV==='production'?'0.0.0.0':'127.0.0.1'),
+  reminderHours,
+  paystackWebhook: env.PAYSTACK_WEBHOOK_SECRET,
   origin: env.WEB_ORIGIN || 'http://localhost:5173',
   secure: env.NODE_ENV === 'production',
   jwt: env.JWT_SECRET || randomBytes(32).toString('hex'),

@@ -24,6 +24,8 @@ test('responsive public menu and mock guest checkout',async({page})=>{
   await expect(page.getByRole('heading',{name:'Confirmed',exact:true})).toBeVisible()
   await page.getByRole('link',{name:'Manage this appointment'}).click()
   await expect(page.getByRole('heading',{name:'Beard sculpting'})).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading',{name:'Beard sculpting'})).toBeVisible()
   await page.getByRole('button',{name:'Cancel appointment'}).click()
   await page.getByRole('button',{name:'Confirm cancellation'}).click()
   await expect(page.getByText('Cancelled',{exact:true})).toBeVisible()

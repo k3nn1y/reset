@@ -9,10 +9,12 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { app } from '../apps/api/src/app.js'
 import { config } from '../apps/api/src/config.js'
 import { archiveRetiredServices, seedCatalogue, syncCatalogueUpdates } from '../apps/api/src/catalogue.js'
-import { localDate } from '../apps/api/src/booking.js'
+import { localDate, settle } from '../apps/api/src/booking.js'
 import { emailProvider, runJob } from '../apps/api/src/jobs.js'
 import { resendTestRecipients } from '../apps/api/src/providers.js'
-import { Appointment, connect, Job, Lock, Payment, Service } from '../apps/api/src/models.js'
+import bcrypt from 'bcryptjs'
+import { seal } from '../apps/api/src/core.js'
+import { Appointment, connect, Integration, Job, Lock, Notice, Payment, Service, User } from '../apps/api/src/models.js'
 let mongo, service, person, date
 const api=request(app)
 const path='/api/v1'
@@ -116,24 +118,27 @@ test('the worker captures verification, reset and booking lifecycle mail',async(
 
     const {item}=await confirmed((await times())[0].start)
     await drain()
-    const confirmation=(await mail()).at(-1)
-    expect(confirmation.subject).toBe('Your Reset appointment is confirmed')
+    const bookingMessages=await mail()
+    const confirmation=bookingMessages.find((message)=>message.subject==='Your Reset appointment is confirmed')
+    expect(bookingMessages.some((message)=>message.subject==='Your Reset deposit is confirmed')).toBe(true)
     expect(confirmation.html).toContain('/manage/')
     const target=(await times())[0]
     const endpoint=path+'/appointments/'+item._id
     await api.post(endpoint+'/reschedule').set(headers(item.guestToken)).send({start:target.start,specialistId:target.specialistId}).expect(200)
     const reminders=await Job.find({type:'reminder','payload.id':item._id}).sort({createdAt:1})
     expect(reminders).toHaveLength(2)
-    expect(reminders[1].nextRun.getTime()).toBe(Date.parse(target.start)-86_400_000)
+    expect(reminders.map((job)=>job.nextRun.getTime()).sort()).toEqual([Date.parse(target.start)-86_400_000,Date.parse(target.start)-7_200_000])
+    expect(await Job.countDocuments({type:'reminder-notice','payload.id':item._id})).toBe(2)
     await Job.updateMany({_id:{$in:reminders.map((job)=>job._id)}},{$set:{nextRun:new Date(0)}})
     await drain()
     const updated=await mail()
     expect(updated.some((message)=>message.subject==='Your Reset appointment has changed')).toBe(true)
     expect(updated.filter((message)=>message.subject==='Your Reset appointment is tomorrow')).toHaveLength(1)
+    expect(updated.filter((message)=>message.subject==='Your Reset appointment is in two hours')).toHaveLength(1)
     await api.post(endpoint+'/cancel').set(headers(item.guestToken)).send({}).expect(200)
     await drain()
     expect((await mail()).at(-1).subject).toBe('Your Reset appointment was cancelled')
-    expect(await Job.countDocuments({emailStatus:'captured'})).toBe(6)
+    expect(await Job.countDocuments({emailStatus:'captured'})).toBe(8)
   } finally {
     Object.assign(config,prior)
     await unlink(capture).catch((error)=>{if(error.code!=='ENOENT')throw error})
@@ -210,6 +215,19 @@ test('duplicate settlement and signed webhook deliveries deduplicate',async()=>{
     await deliver(signature).expect(200)
     await deliver(signature).expect(200)
     expect(await Job.countDocuments({key:'webhook:'+reference})).toBe(1)
+    const priorWebhook=config.paystackWebhook
+    config.paystackWebhook='fixture-signing-secret'
+    try {
+      const send=(stamp)=>{
+        const signature=createHmac('sha512',config.paystackWebhook).update(stamp+'.').update(raw).digest('hex')
+        return api.post(path+'/webhooks/paystack').set('Paystack-Signature','t='+stamp+',v1=whk_fixture:'+signature).type('json').send(raw)
+      }
+      const now=Math.floor(Date.now()/1000)
+      await send(now-301).expect(401)
+      await deliver(signature).expect(401)
+      await send(now).expect(200)
+      expect(await Job.countDocuments({key:'webhook:'+reference})).toBe(1)
+    } finally {config.paystackWebhook=priorWebhook}
   } finally {config.paystack=previous}
 })
 test('reschedule conflict preserves locks and cancellation releases them',async()=>{
@@ -227,7 +245,6 @@ test('reschedule conflict preserves locks and cancellation releases them',async(
   expect(await Lock.countDocuments({appointmentId:first._id})).toBe(0)
 })
 test('customer access, verified guest attachment, and refresh reuse',async()=>{
-  const {User}=await import('../apps/api/src/models.js')
   const {item}=await confirmed((await times())[0].start)
   const credentials={email:contact.email,password:'fictional-password-123'}
   await api.post(path+'/auth/register').set('Origin',config.origin).send({...credentials,name:contact.name}).expect(201)
@@ -264,4 +281,277 @@ test('retired services are archived and excluded from the public catalogue',asyn
   await api.get(path+'/services/'+legacy.slug).expect(404)
   const result=await api.get(path+'/services').expect(200)
   expect(result.body.map((entry)=>entry.slug)).not.toContain(legacy.slug)
+})
+
+async function signInFixture(role) {
+  const email=randomUUID()+'@example.test'
+  const password='fixture-password-long'
+  const user=await User.create({name:'Notification Fixture',email,password:await bcrypt.hash(password,4),role,verified:true})
+  const reply=await api.post(path+'/auth/login').set('Origin',config.origin).send({email,password}).expect(200)
+  return {user,auth:{Authorization:'Bearer '+reply.body.accessToken}}
+}
+
+test('Paystack initialization and verification bind the amount and currency and release a declined hold',async()=>{
+  const original=config.paystack
+  config.paystack='fixture-only'
+  const fetch=vi.fn(async (url,options)=>{
+    if (url.endsWith('/initialize')) {
+      const {reference,amount,currency}=JSON.parse(options.body)
+      expect(amount).toBe(93750)
+      expect(currency).toBe('NGN')
+      return new Response(JSON.stringify({status:true,data:{reference,authorization_url:'https://checkout.paystack.com/fixture'}}))
+    }
+    const reference=url.split('/').at(-1)
+    return new Response(JSON.stringify({status:true,data:{status:'failed',reference,amount:93750,currency:'NGN',domain:'test'}}))
+  })
+  vi.stubGlobal('fetch',fetch)
+  try {
+    const time=(await times())[0]
+    const held=(await hold(time.start).expect(201)).body
+    const first=(await checkout(held).expect(200)).body
+    const duplicate=(await checkout(held).expect(200)).body
+    expect(duplicate).toEqual(first)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const endpoint=path+'/payments/'+first.reference+'/status'
+    const failure=(await api.get(endpoint).set(headers(held.guestToken)).expect(200)).body
+    expect(failure.status).toBe('failed')
+    expect(failure.appointment.status).toBe('expired')
+    expect(await Lock.countDocuments({appointmentId:held._id})).toBe(0)
+    const replacement=(await hold(time.start).expect(201)).body
+    const second=(await checkout(replacement).expect(200)).body
+    const abandoned=await api.post(path+'/payments/'+second.reference+'/abandon').set(headers(replacement.guestToken)).expect(200)
+    expect(abandoned.body.status).toBe('abandoned')
+    const invalid=await settle(second.reference,{status:'success',reference:second.reference,amount:93751,currency:'NGN',domain:'test'})
+    expect(invalid.status).toBe('payment_review')
+    expect((await Payment.findOne({reference:second.reference})).status).toBe('review')
+  } finally {
+    config.paystack=original
+    vi.unstubAllGlobals()
+  }
+})
+
+test('notifications are generated from booking settlement and private read states',async()=>{
+  const customer=await signInFixture('customer')
+  const other=await signInFixture('customer')
+  const admin=await signInFixture('admin')
+  const [time]=await times()
+  const input={serviceId:service._id,specialistId:person._id,start:time.start,contact:{name:customer.user.name,email:customer.user.email}}
+  const held=(await api.post(path+'/appointments/hold').set({...headers(),...customer.auth}).send(input).expect(201)).body
+  const ref=(await api.post(path+'/appointments/'+held._id+'/payment').set({...headers(),...customer.auth}).send({}).expect(200)).body.reference
+  for(let index=0;index<2;index++) await api.post(path+'/payments/'+ref+'/mock-complete').set(customer.auth).send({}).expect(200)
+  const base=path+'/notifications'
+  await api.get(base).expect(401)
+  const mine=(await api.get(base).set(customer.auth).expect(200)).body
+  expect(mine.unreadCount).toBe(2)
+  expect(mine.items.map((item)=>item.type).sort()).toEqual(['confirmation','deposit'])
+  expect((await api.get(base+'?limit=1&page=2').set(customer.auth).expect(200)).body.items).toHaveLength(1)
+  expect((await api.get(base).set(other.auth).expect(200)).body.items).toEqual([])
+  expect((await api.get(base).set(admin.auth).expect(200)).body.items.map((item)=>item.type).sort()).toEqual(['confirmation','deposit'])
+  await api.post(base+'/'+mine.items[0]._id+'/read').set(other.auth).expect(404)
+  await api.post(base+'/'+mine.items[0]._id+'/read').set(customer.auth).expect(200)
+  expect((await api.get(base+'?unread=true').set(customer.auth).expect(200)).body.total).toBe(1)
+  await api.post(base+'/read-all').set(customer.auth).expect(200)
+  expect((await api.get(base).set(customer.auth).expect(200)).body.unreadCount).toBe(0)
+  expect((await api.get(base).set(admin.auth).expect(200)).body.unreadCount).toBe(2)
+  expect(await Notice.countDocuments({appointment:held._id})).toBe(4)
+  const noticeJob=await Job.findOne({type:'reminder-notice','payload.id':held._id})
+  await Job.updateOne({_id:noticeJob.id},{$set:{nextRun:new Date(0)}})
+  expect(await runJob()).toBe(true)
+  expect((await api.get(base+'?unread=true').set(customer.auth).expect(200)).body.items[0].type).toBe('reminder')
+  await api.post(path+'/appointments/'+held._id+'/cancel').set({...headers(),...customer.auth}).send({}).expect(200)
+  expect(await Job.countDocuments({type:{$in:['reminder','reminder-notice']},state:'queued','payload.id':held._id})).toBe(0)
+})
+
+test('calendar jobs recover expired leases, reconcile duplicates, update and delete independently of booking',async()=>{
+  const prior=config.googleId
+  config.googleId='fixture-client'
+  const calendarId='reset-test-calendar'
+  await Integration.create({provider:'google',credentials:seal('fixture-refresh'),calendarId,connectedAt:new Date()})
+  let phase='create'
+  const calls=[]
+  const fetch=vi.fn(async (url,options)=>{
+    if (url.includes('oauth2.googleapis.com/token')) {
+      if (phase==='revoked') return new Response(JSON.stringify({error:'invalid_grant'}),{status:400})
+      return new Response(JSON.stringify({access_token:'fixture-token'}))
+    }
+    calls.push({url,method:options.method,body:options.body?JSON.parse(options.body):null})
+    if (phase==='create' && options.method==='PATCH' && calls.length===1) return new Response('{}',{status:404})
+    if (phase==='create' && options.method==='POST') return new Response('{}',{status:409})
+    if (options.method==='DELETE') return new Response(null,{status:204})
+    return new Response('{}')
+  })
+  vi.stubGlobal('fetch',fetch)
+  try {
+    const {item}=await confirmed((await times())[0].start)
+    const job=await Job.findOne({type:'calendar','payload.id':item._id})
+    await Job.updateOne({_id:job.id},{$set:{state:'running',leaseUntil:new Date(0),nextRun:new Date(0)}})
+    expect(await runJob()).toBe(true)
+    expect(calls.map((call)=>call.method)).toEqual(['PATCH','POST','PATCH'])
+    const eventId=calls[1].body.id
+    expect((await Appointment.findById(item._id)).calendarEventId).toBe(eventId)
+    const endpoint=path+'/appointments/'+item._id
+    const next=(await times())[0]
+    phase='update'
+    await api.post(endpoint+'/reschedule').set(headers(item.guestToken)).send({start:next.start,specialistId:person._id}).expect(200)
+    const updated=await Job.findOne({type:'calendar',state:'queued','payload.id':item._id})
+    await Job.updateOne({_id:updated.id},{$set:{nextRun:new Date(0)}})
+    await runJob()
+    expect(calls.at(-1).method).toBe('PATCH')
+    expect(calls.at(-1).body.start.dateTime).toBe(next.start)
+    phase='revoked'
+    const retry=await Job.create({type:'calendar',key:'fixture-revoke:'+item._id,payload:{id:item._id},nextRun:new Date(0)})
+    await runJob()
+    expect((await Job.findById(retry.id)).state).toBe('queued')
+    expect((await Integration.findOne({provider:'google'})).needsReconnect).toBe(true)
+    expect((await Appointment.findById(item._id)).status).toBe('confirmed')
+    expect(await Notice.exists({type:'calendar-failure',appointment:item._id})).toBeTruthy()
+    await Integration.updateOne({provider:'google'},{$set:{needsReconnect:false}})
+    phase='delete'
+    await api.post(endpoint+'/cancel').set(headers(item.guestToken)).send({}).expect(200)
+    const cancelled=await Job.findOne({type:'calendar',state:'queued','payload.id':item._id,key:{$ne:retry.key}})
+    await Job.updateOne({_id:cancelled.id},{$set:{nextRun:new Date(0)}})
+    await runJob()
+    expect(calls.at(-1).method).toBe('DELETE')
+    expect(calls.at(-1).url.endsWith('/'+eventId)).toBe(true)
+  } finally {
+    config.googleId=prior
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a test refund dispatch is idempotent, verifies provider records, and queues confirmation',async()=>{
+  const admin=await signInFixture('admin')
+  const {item,reference}=await confirmed((await times())[0].start)
+  await api.post(path+'/appointments/'+item._id+'/cancel').set(headers(item.guestToken)).send({}).expect(200)
+  await Payment.updateOne({reference},{$set:{provider:'paystack',providerTransactionId:'77'}})
+  const prior={adminWrites:config.adminWrites,paystack:config.paystack}
+  Object.assign(config,{adminWrites:true,paystack:'fixture-only'})
+  let refundStatus='pending'
+  const fetch=vi.fn(async (url,options)=>{
+    if (options.method==='POST') {
+      expect(JSON.parse(options.body).transaction).toBe(reference)
+      return new Response(JSON.stringify({status:true,data:{id:42}}))
+    }
+    expect(url.endsWith('/refund/42')).toBe(true)
+    return new Response(JSON.stringify({status:true,data:{id:42,transaction:77,domain:'test',amount:93750,currency:'NGN',status:refundStatus}}))
+  })
+  vi.stubGlobal('fetch',fetch)
+  try {
+    const endpoint=path+'/admin/appointments/'+item._id+'/refund'
+    for(let index=0;index<2;index++) await api.post(endpoint).set({...headers(),...admin.auth}).send({}).expect(202)
+    const job=await Job.findOne({type:'refund','payload.reference':reference})
+    const ready=()=>Job.updateOne({_id:job.id},{$set:{nextRun:new Date(0)}})
+    await ready()
+    await runJob()
+    expect((await Payment.findOne({reference})).status).toBe('refund_pending')
+    refundStatus='processed'
+    await ready()
+    await runJob()
+    expect((await Payment.findOne({reference})).status).toBe('refunded')
+    expect(fetch.mock.calls.filter(([,options])=>options.method==='POST')).toHaveLength(1)
+    expect(await Job.exists({type:'refund',state:'done',_id:job.id})).toBeTruthy()
+    expect(await Job.exists({type:'refund-confirmation',key:'refund-confirmation:'+reference,state:'queued'})).toBeTruthy()
+    expect(await Notice.exists({type:'refund',appointment:item._id,recipient:admin.user.id})).toBeTruthy()
+  } finally {
+    Object.assign(config,prior)
+    vi.unstubAllGlobals()
+  }
+})
+
+test('administrator OAuth state is single-use and selection is limited to owned calendars',async()=>{
+  const admin=await signInFixture('admin')
+  const prior={adminWrites:config.adminWrites,googleId:config.googleId,googleSecret:config.googleSecret,googleCallback:config.googleCallback}
+  Object.assign(config,{adminWrites:true,googleId:'fixture-client',googleSecret:'fixture-secret',googleCallback:'http://localhost:5173/admin/integrations'})
+  const fetch=vi.fn(async (url,options)=>{
+    if (url.includes('oauth2.googleapis.com/token')) {
+      const callback=options.body.get('grant_type')==='authorization_code'
+      return new Response(JSON.stringify(callback?{refresh_token:'fixture-oauth-refresh'}:{access_token:'fixture-calendar-token'}))
+    }
+    if (url.includes('oauth2.googleapis.com/revoke')) return new Response(null,{status:200})
+    expect(url).toContain('minAccessRole=owner')
+    return new Response(JSON.stringify({items:[{id:'dedicated-test',summary:'Reset Test',accessRole:'owner'},{id:'shared',summary:'Shared',accessRole:'writer'}]}))
+  })
+  vi.stubGlobal('fetch',fetch)
+  const base=path+'/admin/integrations/google'
+  const write=()=>({...headers(),...admin.auth})
+  try {
+    const connection=(await api.post(base+'/connect').set(write()).send({}).expect(200)).body
+    const requestUrl=new URL(connection.url)
+    expect(requestUrl.searchParams.get('scope').split(' ')).toEqual([
+      'https://www.googleapis.com/auth/calendar.events.owned',
+      'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
+    ])
+    const callback={code:'fixture-code',state:requestUrl.searchParams.get('state')}
+    await api.post(base+'/callback').set(admin.auth).send(callback).expect(200)
+    await api.post(base+'/callback').set(admin.auth).send(callback).expect(400)
+    await api.get(base+'/calendars').set(admin.auth).expect(200,[{id:'dedicated-test',summary:'Reset Test'}])
+    await api.put(base+'/calendar').set(write()).send({calendarId:'shared'}).expect(400)
+    await api.put(base+'/calendar').set(write()).send({calendarId:'dedicated-test'}).expect(200)
+    await api.get(base+'/status').set(admin.auth).expect(200,{mode:'google',connected:true,needsReconnect:false,calendarId:'dedicated-test'})
+    await api.post(base+'/disconnect').set(write()).send({}).expect(200,{connected:false})
+    const revoke=await Job.findOne({type:'google-revoke'})
+    await Job.updateOne({_id:revoke.id},{$set:{nextRun:new Date(0)}})
+    expect(await runJob()).toBe(true)
+    expect((await Job.findById(revoke.id)).state).toBe('done')
+  } finally {
+    Object.assign(config,prior)
+    vi.unstubAllGlobals()
+  }
+})
+
+test('terminal job failures notify administrators once after the lease is recovered',async()=>{
+  const admin=await signInFixture('admin')
+  const job=await Job.create({type:'contact',key:randomUUID(),payload:{submission:'invalid-ciphertext'},state:'running',attempts:7,leaseUntil:new Date(0),nextRun:new Date(0)})
+  expect(await runJob()).toBe(true)
+  const failed=await Job.findById(job.id)
+  expect(failed.state).toBe('failed')
+  expect(failed.leaseUntil).toBeUndefined()
+  expect(await Notice.countDocuments({type:'job-failure',key:job.id,recipient:admin.user.id})).toBe(1)
+})
+
+test('admin can permanently delete only services without references',async()=>{
+  const admin=await signInFixture('admin')
+  const previous=config.adminWrites
+  config.adminWrites=true
+  const fixture=await Service.create({slug:'delete-fixture',name:'Delete Fixture',category:service.category,priceKobo:100000,durationMinutes:30,active:true})
+  const linked=await Service.create({slug:'linked-delete-fixture',name:'Linked Delete Fixture',category:service.category,priceKobo:100000,durationMinutes:30,active:false})
+  try {
+    await mongoose.model('Specialist').updateOne({_id:person._id},{$addToSet:{services:linked._id}})
+    const endpoint=(item)=>path+'/admin/services/'+item.id+'/permanent'
+    const authorization=()=>({...headers(),...admin.auth})
+    await api.delete(endpoint(linked)).set(authorization()).expect(409)
+    await api.delete(endpoint(fixture)).set(authorization()).expect(200,{deleted:true})
+    expect(await Service.findById(fixture.id)).toBeNull()
+    expect(await Service.exists({_id:linked.id,active:false})).toBeTruthy()
+  } finally {config.adminWrites=previous}
+})
+
+test('category lifecycle protects active and archived services and supports restoring them separately',async()=>{
+  const admin=await signInFixture('admin')
+  const prior=config.adminWrites
+  config.adminWrites=true
+  const auth=()=>({...headers(),...admin.auth})
+  const categories=path+'/admin/categories'
+  const services=path+'/admin/services'
+  try {
+    const {body:category}=await api.post(categories).set(auth()).send({name:'Category Fixture'}).expect(201)
+    await api.post(categories).set(auth()).send({name:'category fixture'}).expect(409)
+    const categoryUrl=categories+'/'+category._id
+    const renamed=(await api.patch(categoryUrl).set(auth()).send({name:'Updated Category Fixture'}).expect(200)).body
+    expect(renamed.slug).toBe(category.slug)
+    const {body:item}=await api.post(services).set(auth()).send({name:'Category Service Fixture',category:category._id,description:'A fixture service',priceKobo:100000,durationMinutes:30}).expect(201)
+    const serviceUrl=services+'/'+item._id
+    await api.delete(categoryUrl).set(auth()).expect(409)
+    await api.delete(serviceUrl).set(auth()).expect(200)
+    await api.delete(categoryUrl).set(auth()).expect(200)
+    await api.delete(categoryUrl+'/permanent').set(auth()).expect(409)
+    await api.patch(serviceUrl).set(auth()).send({active:true}).expect(409)
+    await api.patch(categoryUrl).set(auth()).send({active:true}).expect(200)
+    expect((await Service.findById(item._id)).active).toBe(false)
+    const listed=(await api.get(categories).set(admin.auth).expect(200)).body.items.find((entry)=>entry._id===category._id)
+    expect(listed).toMatchObject({activeServices:0,archivedServices:1})
+    await api.patch(serviceUrl).set(auth()).send({active:true}).expect(200)
+    await api.delete(serviceUrl+'/permanent').set(auth()).expect(200)
+    await api.delete(categoryUrl+'/permanent').set(auth()).expect(200,{deleted:true})
+  } finally {config.adminWrites=prior}
 })
