@@ -1,8 +1,9 @@
 import mongoose from 'mongoose'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { config } from './config.js'
+import { bookingNotice } from './notifications.js'
 import { depositRate } from '@reset/contracts'
-import { Appointment, Audit, Category, Lock, Payment, Schedule, Service, Specialist } from './models.js'
+import { Appointment, Audit, Category, Job, Lock, Payment, Schedule, Service, Specialist } from './models.js'
 import { conflict, digest, enqueue, hours, minutes, policy, problem, seal, secret, transaction } from './core.js'
 const grid = minutes(15)
 const offset = hours(1) // Africa/Lagos uses UTC+01:00 year-round.
@@ -128,14 +129,39 @@ export async function attachGuest(req,session) {
 export function audit(user,action,appointment,session,metadata={}) {
   return Audit.create([{actor:user.sub,action,entity:appointment._id,metadata}],{session})
 }
+function bookingPayload(appointment) {
+  return {id:appointment.id,version:appointment.version,guestToken:appointment.guestHash ? seal(signedGuest(appointment)) : null}
+}
+
+export async function scheduleReminders(appointment,session=null) {
+  const payload=bookingPayload(appointment)
+  const key=appointment.id+':'+appointment.version
+  for (const offset of config.reminderHours) {
+    const due=new Date(+appointment.start-hours(offset))
+    if (due<=new Date()) continue
+    const reminderKey=key+(offset===24?'':':'+offset)
+    await enqueue('reminder','reminder:'+reminderKey,{...payload,offset},session,due)
+    await enqueue('reminder-notice','reminder-notice:'+reminderKey,{id:appointment.id,version:appointment.version,offset},session,due)
+  }
+}
 export async function bookingJobs(appointment,type,session) {
-  const guestToken = appointment.guestHash ? seal(signedGuest(appointment)) : null
-  const key = appointment.id+':'+appointment.version
-  const payload = {id:appointment.id,version:appointment.version,guestToken}
-  await enqueue(type,type+':'+key,payload,session)
+  const key=appointment.id+':'+appointment.version
+  await bookingNotice(appointment,type,key,session)
+  await enqueue(type,type+':'+key,bookingPayload(appointment),session)
+  appointment.calendarStatus='pending'
+  await appointment.save({session})
   await enqueue('calendar','calendar:'+key,{id:appointment.id},session)
-  const reminder = new Date(+appointment.start-hours(24))
-  if (type!=='cancellation' && reminder>new Date()) await enqueue('reminder','reminder:'+key,payload,session,reminder)
+  await Job.updateMany({type:{$in:['reminder','reminder-notice']},state:'queued','payload.id':appointment.id},{
+    $set:{state:'done'},$unset:{payload:1}
+  },{session})
+  if (type!=='cancellation') await scheduleReminders(appointment,session)
+}
+export async function paymentNotice(appointment,type,reference,session) {
+  await bookingNotice(appointment,type,reference,session)
+  if (['deposit','refund'].includes(type)) {
+    const mailType=type==='refund'?'refund-confirmation':type
+    await enqueue(mailType,mailType+':'+reference,bookingPayload(appointment),session)
+  }
 }
 export async function changeBooking(req,session,kind,admin=false) {
   const appointment = await owned(req.params.id,req,session,admin)
@@ -165,11 +191,19 @@ export async function settle(reference,verified) {
     const payment = await Payment.findOne({reference}).session(session)
     if (!payment) return null
     const appointment = await Appointment.findById(payment.appointment).session(session)
-    if (payment.status!=='pending' || verified.status!=='success') return appointmentView(appointment)
-    if (verified.reference!==reference || verified.amount!==payment.amountKobo || verified.currency!=='NGN') {
+    if (!['pending','failed','abandoned'].includes(payment.status)) return appointmentView(appointment)
+    const successful=verified.status==='success'
+    const failed=['failed','abandoned'].includes(verified.status)
+    if (!successful && (!failed || payment.status!=='pending')) return appointmentView(appointment)
+    if (verified.reference!==reference || verified.amount!==payment.amountKobo || verified.currency!==payment.currency || (payment.provider==='paystack' && verified.domain!=='test')) {
+      if (!successful) return appointmentView(appointment)
       payment.status = 'review'
       appointment.status = 'payment_review'
+    } else if (failed) {
+      payment.status=verified.status
+      if (appointment.status==='pending_payment') appointment.status='expired'
     } else {
+      if (verified.id) payment.providerTransactionId=String(verified.id)
       try {
         if (!['pending_payment','expired'].includes(appointment.status) || appointment.start<=new Date()) throw conflict()
         const expiry = appointment.holdExpiresAt
@@ -185,12 +219,14 @@ export async function settle(reference,verified) {
         await enqueue('refund','refund:'+reference,{reference},session)
       }
     }
-    if (appointment.status==='payment_review') await Lock.deleteMany({appointmentId:appointment.id,expiresAt:{$ne:null}},{session})
+    if (['payment_review','expired'].includes(appointment.status)) await Lock.deleteMany({appointmentId:appointment.id,expiresAt:{$ne:null}},{session})
     appointment.holdExpiresAt = null
     appointment.version++
     await payment.save({session})
     await appointment.save({session})
     if (appointment.status==='confirmed') await bookingJobs(appointment,'confirmation',session)
+    const event={paid:'deposit',failed:'payment-failed',abandoned:'payment-abandoned',review:'payment-review',refund_pending:'refund-pending'}[payment.status]
+    if (event) await paymentNotice(appointment,event,reference,session)
     return appointmentView(appointment)
   })
 }

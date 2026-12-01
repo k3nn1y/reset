@@ -4,11 +4,15 @@ import { computed,onMounted,ref,watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'
 import { readFragment,request,session } from './api.js'
 import AppointmentCard from './AppointmentCard.vue'
+import BackButton from './BackButton.vue'
 const route=useRoute(),router=useRouter(),store=session()
 const type=String(route.name)
 const fields=ref({name:'',email:'',password:''}), busy=ref(false), error=ref(''), message=ref('')
 const list=ref([]), single=ref(null), rules=ref(null), page=ref(1), total=ref(0)
-const token=['Verify email','Reset password','Manage appointment'].includes(type)?readFragment():''
+const fragment=['Verify email','Reset password','Manage appointment'].includes(type)?readFragment():''
+const guestKey=type==='Manage appointment'?'reset-guest:'+route.params.id:null
+if (guestKey && fragment) sessionStorage.setItem(guestKey,fragment)
+const token=fragment || (guestKey?sessionStorage.getItem(guestKey):'')
 const upcoming=computed(()=>list.value.filter((item)=>Date.parse(item.start)>=Date.now() && ['confirmed','pending_payment'].includes(item.status)))
 const history=computed(()=>list.value.filter((item)=>!upcoming.value.includes(item)))
 const next=typeof route.query.next==='string' && /^\/(?!\/)[a-zA-Z0-9/?&=._-]*$/.test(route.query.next)?route.query.next:'/account'
@@ -19,14 +23,15 @@ async function run(task) {
 function fetchList() {
   return run(async()=>{
     if (!store.user) return
-    const result=await request('/me/appointments?page='+page.value)
+    const query=new URLSearchParams({page:page.value,...(route.query.appointment?{appointment:route.query.appointment}:{})})
+    const result=await request('/me/appointments?'+query)
     list.value=result.items;total.value=result.total
     rules.value=await request('/policy')
   })
 }
 function manage() {
   return run(async()=>{
-    if (!token) throw new Error('Open the appointment link from your confirmation email.')
+    if (!token) throw new Error('Open Manage this appointment from your booking confirmation. If you used a demo email, use the link shown in Reset.')
     ;[single.value,rules.value]=await Promise.all([request('/appointments/'+route.params.id,{guest:token}),request('/policy')])
   })
 }
@@ -38,10 +43,10 @@ async function submit() {
       await router.push(next==='/account' && store.user.role==='admin'?'/admin':next)
     } else if(type==='Create account') {
       await request('/auth/register',{method:'POST',body:{name,email,password},publicOnly:true})
-      message.value='Account created. Open the verification link, then sign in.'
+      message.value='Account created. You can sign in now. Verification links are available through the configured demo email tools.'
     } else if(type==='Forgot password') {
       await request('/auth/forgot-password',{method:'POST',body:{email}})
-      message.value='If an account uses this email, a reset link will be sent.'
+      message.value='If an account uses this email, a reset link was requested through the demo email provider.'
     } else if(type==='Reset password') {
       if(!token) throw new Error('Open the password reset link from your email.')
       await request('/auth/reset-password',{method:'POST',body:{token,password}})
@@ -69,10 +74,12 @@ function attach() {
 function update(item) { list.value=list.value.map((entry)=>entry._id===item._id?item:entry) }
 watch(()=>store.user?.id,(id)=>{if (id && type==='Your account') {fields.value.name=store.user.name;fetchList()}},{immediate:true})
 watch(page,fetchList)
+watch(()=>route.query.appointment,()=>{if(type==='Your account'){if(page.value===1) fetchList();else page.value=1}})
 onMounted(()=>{if(type==='Manage appointment') manage()})
 </script>
 <template>
-  <section class="wrap section interior">
+  <section class="wrap section interior" :class="{'sign-in-page':type==='Sign in'}">
+    <BackButton v-if="type==='Manage appointment'" :fallback="store.user?'/account':'/booking'" />
     <h1>{{type}}</h1>
     <p v-if="error" class="error" role="alert">{{error}}</p>
     <p v-if="message" class="notice" role="status">{{message}}</p>
@@ -81,6 +88,7 @@ onMounted(()=>{if(type==='Manage appointment') manage()})
         <div class="section-head"><p>{{store.user.email}} · {{store.user.verified?'Verified':'Verification needed'}}</p><button class="text-link" :disabled="busy" @click="signout">Sign out</button></div>
         <form class="fields panel compact" @submit.prevent="profile"><h2>Profile</h2><label>Name<input v-model.trim="fields.name" required minlength="2" maxlength="100" autocomplete="name"></label><div class="actions"><button class="button small" :disabled="busy">Save profile</button><button v-if="!store.user.verified" type="button" class="text-link" :disabled="busy" @click="verification">Resend verification link</button></div></form>
         <p v-if="busy" role="status">Loading account information…</p>
+        <RouterLink v-if="route.query.appointment" class="text-link" to="/account">View all appointments</RouterLink>
         <h2>Upcoming appointments</h2>
         <p v-if="!upcoming.length">No upcoming appointments on this page. <RouterLink class="text-link" to="/booking">Book a visit</RouterLink>.</p>
         <AppointmentCard v-for="item in upcoming" :key="item._id" :item="item" :rules="rules" @updated="update"/>

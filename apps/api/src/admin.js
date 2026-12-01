@@ -1,8 +1,8 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { slug } from '@reset/contracts'
-import { Appointment, Audit, Category, Integration, Job, Schedule, Service, Settings, Specialist, User } from './models.js'
-import { appointmentView, audit, changeBooking, createBooking, owned } from './booking.js'
+import { Appointment, Audit, Category, Integration, Job, Payment, Schedule, Service, Settings, Specialist, User } from './models.js'
+import { appointmentView, audit, changeBooking, createBooking, owned, paymentNotice } from './booking.js'
 import { email, name, objectId, parse, requireAdmin, requireAdminWrites } from './auth.js'
 import { digest, enqueue, hours, mutate, policy, problem, seal, secret, transaction, unseal } from './core.js'
 import { config } from './config.js'
@@ -26,8 +26,30 @@ admin.get('/analytics',async (_req,res)=>{
   res.json({appointments,customers,failedJobs:issues})
 })
 admin.get('/appointments',async (req,res)=>{
-  const result=await list(Appointment,req.query)
-  res.json({...result,items:result.items.map(appointmentView)})
+  const result=await list(Appointment,req.query,req.query.appointment?{_id:parse(objectId,req.query.appointment)}:{})
+  const payments=await Payment.find({appointment:{$in:result.items.map((item)=>item._id)}},'appointment status').lean()
+  const statuses=new Map(payments.map((payment)=>[String(payment.appointment),payment.status]))
+  res.json({...result,items:result.items.map((item)=>({...appointmentView(item),paymentStatus:statuses.get(String(item._id))}))})
+})
+admin.post('/appointments/:id/refund',async (req,res)=>{
+  parse(objectId,req.params.id)
+  req.body={}
+  res.status(202).json(await mutate(req,async (session)=>{
+    const appointment=await owned(req.params.id,req,session,true)
+    const payment=await Payment.findOne({appointment:appointment.id}).session(session)
+    if (appointment.status!=='cancelled' || !['paid','refund_pending','refunded'].includes(payment?.status)) {
+      throw problem(409,'refund_unavailable','Only paid deposits on cancelled appointments can be refunded.')
+    }
+    if (payment.status==='paid') {
+      if (payment.provider==='paystack' && !config.paystack) throw problem(409,'refund_unavailable','Configure Paystack test mode before refunding this deposit.')
+      payment.status='refund_pending'
+      await payment.save({session})
+      await enqueue('refund','refund:'+payment.reference,{reference:payment.reference},session)
+      await paymentNotice(appointment,'refund-pending',payment.reference,session)
+      await audit(req.user,'appointment.refund',appointment,session,{amountKobo:payment.amountKobo})
+    }
+    return {...appointmentView(appointment),paymentStatus:payment.status}
+  }))
 })
 admin.get('/customers',async (req,res)=>res.json(await list(User,req.query,{role:'customer'},'name email verified createdAt')))
 admin.get('/audit-logs',async (req,res)=>res.json(await list(Audit,req.query)))
@@ -62,15 +84,47 @@ const catalogue = [
   ['specialists',Specialist,z.object({name,bio:z.string().trim().min(5).max(1000),services:z.array(objectId).max(100),active:z.boolean().optional()})]
 ]
 for (const [route,model,schema] of catalogue) {
-  admin.get('/'+route,async (req,res)=>res.json(await list(model,req.query)))
+  admin.get('/'+route,async (req,res)=>{
+    const result=await list(model,req.query)
+    if (route==='categories') {
+      const counts=await Service.aggregate([
+        {$match:{category:{$in:result.items.map((item)=>item._id)}}},
+        {$group:{_id:'$category',active:{$sum:{$cond:['$active',1,0]}},archived:{$sum:{$cond:['$active',0,1]}}}}
+      ])
+      const byCategory=new Map(counts.map((count)=>[String(count._id),count]))
+      result.items=result.items.map((item)=>({...item,activeServices:byCategory.get(String(item._id))?.active??0,archivedServices:byCategory.get(String(item._id))?.archived??0}))
+    }
+    res.json(result)
+  })
   for (const method of ['post','patch','delete']) admin[method]('/'+route+(method==='post'?'':'/:id'),async (req,res)=>{
     const id=req.params.id && parse(objectId,req.params.id)
     req.body=method==='delete'?{active:false}:parse(method==='patch'?schema.partial():schema,req.body)
     if (req.body.name && !/^[\p{L}\p{N}][\p{L}\p{N} &'’-]*$/u.test(req.body.name)) throw problem(400,'invalid_name','Use letters, numbers, spaces or common name punctuation.')
     res.status(method==='post'?201:200).json(await mutate(req,async (session)=>{
       const data={...req.body,...(method==='post'?{slug:slug(req.body.name)}:{})}
-      if (data.category && !await Category.exists({_id:data.category}).session(session)) throw problem(400,'invalid_category','Choose an existing category.')
-      if (data.services && await Service.countDocuments({_id:{$in:data.services}}).session(session)!==new Set(data.services).size) throw problem(400,'invalid_service','Choose existing services.')
+      if (route==='categories') {
+        if (data.name && await Category.exists({name:data.name,...(id?{_id:{$ne:id}}:{})}).collation({locale:'en',strength:2}).session(session)) {
+          throw problem(409,'duplicate_category','A category with this name already exists.')
+        }
+        if (id && data.active===false && await Service.exists({category:id,active:true}).session(session)) {
+          throw problem(409,'category_has_active_services','Move or archive the active services before archiving this category.')
+        }
+      }
+      if (route==='services' && (data.category || data.active===true)) {
+        const previous=id?await Service.findById(id).session(session):null
+        if (id && !previous) throw problem(404,'not_found','Service not found.')
+        const categoryId=data.category ?? previous?.category
+        const active=data.active ?? previous?.active ?? true
+        // Serialize service changes with category archival and deletion.
+        const category=await Category.findOneAndUpdate({_id:categoryId},{$inc:{__v:1}},{session})
+        if (!category) throw problem(400,'invalid_category','Choose an existing category.')
+        if (active && !category.active) throw problem(409,'category_archived','Restore the category or choose an active category first.')
+      }
+      if (data.services) {
+        // Serialize specialist assignments with permanent service deletion.
+        const linked=await Service.updateMany({_id:{$in:data.services}},{$inc:{__v:1}},{session})
+        if (linked.matchedCount!==new Set(data.services).size) throw problem(400,'invalid_service','Choose existing services.')
+      }
       const item=id?await model.findByIdAndUpdate(id,{$set:data},{returnDocument:'after',runValidators:true,session}):(await model.create([data],{session}))[0]
       if (!item) throw problem(404,'not_found','Record not found.')
       await audit(req.user,route+'.'+method,item,session)
@@ -78,6 +132,36 @@ for (const [route,model,schema] of catalogue) {
     }))
   })
 }
+admin.delete('/services/:id/permanent',async (req,res)=>{
+  const id=parse(objectId,req.params.id)
+  req.body={}
+  res.json(await mutate(req,async (session)=>{
+    const service=await Service.findById(id).session(session)
+    if (!service) throw problem(404,'not_found','Service not found.')
+    if (await Appointment.exists({service:id}).session(session) || await Specialist.exists({services:id}).session(session)) {
+      throw problem(409,'service_in_use','This service is linked to appointments or specialists. Keep it archived.')
+    }
+    await Service.deleteOne({_id:id},{session})
+    await audit(req.user,'services.permanent-delete',service,session,{name:service.name})
+    return {deleted:true}
+  }))
+})
+
+admin.delete('/categories/:id/permanent',async (req,res)=>{
+  const id=parse(objectId,req.params.id)
+  req.body={}
+  res.json(await mutate(req,async (session)=>{
+    const category=await Category.findById(id).session(session)
+    if (!category) throw problem(404,'not_found','Category not found.')
+    if (await Service.exists({category:id}).session(session)) {
+      throw problem(409,'category_in_use','Move all services, including archived services, before deleting this category.')
+    }
+    await Category.deleteOne({_id:id},{session})
+    await audit(req.user,'categories.permanent-delete',category,session,{name:category.name})
+    return {deleted:true}
+  }))
+})
+
 const time=z.string().regex(/^(?:[01]\d|2[0-3]):(?:00|15|30|45)$/)
 const range=z.object({start:time,end:time}).refine(({start,end})=>start<end)
 const intervals=z.object({hours:z.array(range).max(8),breaks:z.array(range).max(8).default([])})
@@ -106,12 +190,16 @@ admin.patch('/settings',async (req,res)=>{
   }))
 })
 admin.get('/integrations',async (_req,res)=>{
-  const [integration,jobs]=await Promise.all([Integration.findOne({provider:'google'}).select('-credentials').lean(),Job.find({state:'failed'},'type state attempts updatedAt').sort({updatedAt:-1}).limit(25)])
-  res.json({payment:config.paystack?'Paystack test':'Local mock',email:config.resend?'Resend test destinations':config.secure?'Disabled':'Local capture',calendar:integration?.connectedAt?'Google connected':config.googleId?'Google disconnected':'Local mock',calendarId:integration?.calendarId,failedJobs:jobs,writable:config.adminWrites})
+  const [integration,jobs,sync]=await Promise.all([
+    Integration.findOne({provider:'google'}).select('-credentials').lean(),
+    Job.find({state:'failed'},'type state attempts updatedAt').sort({updatedAt:-1}).limit(25),
+    Appointment.aggregate([{$match:{end:{$gte:new Date()},status:{$in:['confirmed','cancelled']}}},{$group:{_id:{$ifNull:['$calendarStatus','pending']},count:{$sum:1}}}])
+  ])
+  res.json({payment:config.paystack?'Paystack test':'Local mock',email:config.resend?'Resend test destinations':config.secure?'Disabled':'Local capture',calendar:integration?.needsReconnect?'Google reconnect required':integration?.connectedAt?'Google connected':config.googleId?'Google disconnected':'Local mock',calendarSync:sync,calendarId:integration?.calendarId,failedJobs:jobs,writable:config.adminWrites})
 })
 admin.get('/integrations/google/status',async (_req,res)=>{
-  const item=await Integration.findOne({provider:'google'}).select('calendarId connectedAt')
-  res.json({mode:config.googleId?'google':'mock',connected:Boolean(item?.connectedAt),calendarId:item?.calendarId})
+  const item=await Integration.findOne({provider:'google'}).select('calendarId connectedAt needsReconnect')
+  res.json({mode:config.googleId?'google':'mock',connected:Boolean(item?.connectedAt && !item.needsReconnect),needsReconnect:Boolean(item?.needsReconnect),calendarId:item?.calendarId})
 })
 admin.post('/integrations/google/connect',async (req,res)=>{
   if (!config.googleId || !config.googleSecret || !config.googleCallback) throw problem(409,'mock_mode','Google is in local mock mode.')
@@ -133,7 +221,7 @@ admin.post('/integrations/google/callback',async (req,res)=>{
   const token=await googleToken({code,grant_type:'authorization_code',redirect_uri:config.googleCallback})
   if (!token.refresh_token) throw problem(502,'calendar_provider','Google did not return offline calendar access.')
   await transaction(async (session)=>{
-    const item=await Integration.findOneAndUpdate({provider:'google'},{$set:{credentials:seal(token.refresh_token),connectedAt:new Date()},$unset:{calendarId:1}},{upsert:true,returnDocument:'after',session})
+    const item=await Integration.findOneAndUpdate({provider:'google'},{$set:{credentials:seal(token.refresh_token),connectedAt:new Date(),needsReconnect:false}},{upsert:true,returnDocument:'after',session})
     await audit(req.user,'google.connect',item,session)
   })
   res.json({connected:true})
@@ -141,14 +229,18 @@ admin.post('/integrations/google/callback',async (req,res)=>{
 async function calendarList() {
   const item=await Integration.findOne({provider:'google'})
   if (!item?.credentials) throw problem(409,'calendar_disconnected','Connect Google Calendar first.')
-  const token=await googleToken({grant_type:'refresh_token',refresh_token:unseal(item.credentials)})
+  const token=await googleToken({grant_type:'refresh_token',refresh_token:unseal(item.credentials)}).catch(async (error)=>{
+    if (!error.reconnect) throw error
+    await Integration.updateOne({_id:item.id,credentials:item.credentials},{$set:{needsReconnect:true}})
+    throw problem(409,'calendar_reconnect','Google Calendar access expired. Refresh this page and reconnect.')
+  })
   const calendars=[]
   let pageToken
   do {
-    const query=new URLSearchParams({minAccessRole:'writer',...(pageToken?{pageToken}:{})})
+    const query=new URLSearchParams({minAccessRole:'owner',...(pageToken?{pageToken}:{})})
     const response=await googleRequest(token.access_token,'users/me/calendarList?'+query)
     if (response.status!==200) throw problem(502,'calendar_provider','Calendars could not be retrieved.')
-    calendars.push(...(response.data.items??[]).map(({id,summary})=>({id,summary})))
+    calendars.push(...(response.data.items??[]).filter((entry)=>entry.accessRole==='owner').map(({id,summary})=>({id,summary})))
     pageToken=response.data.nextPageToken
   } while(pageToken)
   return {item,calendars}
@@ -161,25 +253,33 @@ admin.put('/integrations/google/calendar',async (req,res)=>{
   res.json(await mutate(req,async (session)=>{
     const updated=await Integration.findOneAndUpdate({_id:item.id,credentials:item.credentials},{$set:{calendarId:req.body.calendarId}},{returnDocument:'after',session})
     if (!updated) throw problem(409,'calendar_disconnected','Reconnect Google Calendar.')
+    if (item.calendarId && item.calendarId!==updated.calendarId) {
+      await Appointment.updateMany({calendarEventId:{$exists:true},calendarStatus:'synced',calendarId:null},{$set:{calendarId:item.calendarId}},{session})
+    }
     await audit(req.user,'google.select',item,session)
-    return {calendarId:updated.calendarId}
+    const queued=await queueCalendar(req,session)
+    return {calendarId:updated.calendarId,queued}
   }))
 })
 admin.post('/integrations/google/disconnect',async (req,res)=>{
   res.json(await mutate(req,async (session)=>{
     const item=await Integration.findOneAndDelete({provider:'google'},{session})
     if (item) {
-      await enqueue('google-revoke','google-revoke:'+item.id,{credentials:item.credentials},session)
+      await enqueue('google-revoke','google-revoke:'+digest(item.credentials),{credentials:item.credentials},session)
       await audit(req.user,'google.disconnect',item,session)
     }
     return {connected:false}
   }))
 })
+async function queueCalendar(req,session) {
+  const items=await Appointment.find({status:{$in:['confirmed','cancelled']},end:{$gte:new Date()}}).sort({start:1}).limit(500).session(session)
+  for (const item of items) await enqueue('calendar','reconcile:'+req.get('Idempotency-Key')+':'+item.id,{id:item.id},session)
+  return items.length
+}
 admin.post('/integrations/google/sync',async (req,res)=>{
   res.json(await mutate(req,async (session)=>{
-    const items=await Appointment.find({status:{$in:['confirmed','cancelled']},end:{$gte:new Date()}}).sort({start:1}).limit(500).session(session)
-    for (const item of items) await enqueue('calendar','reconcile:'+req.get('Idempotency-Key')+':'+item.id,{id:item.id},session)
-    await Audit.create([{actor:req.user.sub,action:'google.sync',metadata:{queued:items.length}}],{session})
-    return {queued:items.length}
+    const queued=await queueCalendar(req,session)
+    await Audit.create([{actor:req.user.sub,action:'google.sync',metadata:{queued}}],{session})
+    return {queued}
   }))
 })

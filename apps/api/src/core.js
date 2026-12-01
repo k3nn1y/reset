@@ -17,7 +17,8 @@ export function seal(value) {
 }
 export function unseal(value) {
   const data = Buffer.from(value,'base64url')
-  const decipher = createDecipheriv('aes-256-gcm',config.encryption,data.subarray(0,12))
+  if (data.length<28) throw new Error('Invalid encrypted payload')
+  const decipher = createDecipheriv('aes-256-gcm',config.encryption,data.subarray(0,12),{authTagLength:16})
   decipher.setAuthTag(data.subarray(-16))
   return Buffer.concat([decipher.update(data.subarray(12,-16)),decipher.final()]).toString()
 }

@@ -5,6 +5,7 @@ import { useRoute,useRouter } from 'vue-router'
 import { formatTime,lagosDate,readFragment,request,session } from './api.js'
 import { clean,groups } from './admin-fields.js'
 import AppointmentCard from './AppointmentCard.vue'
+import AppModal from './AppModal.vue'
 const route=useRoute(),router=useRouter(),store=session()
 const sections={'':'Overview',appointments:'Appointments',customers:'Customers',specialists:'Specialists',categories:'Categories',services:'Services',schedules:'Schedules',integrations:'Integrations',settings:'Settings','audit-logs':'Audit log'}
 const section=computed(()=>route.params.section||'')
@@ -14,15 +15,67 @@ const editId=ref(null),form=ref({}),categories=ref([]),services=ref([]),people=r
 const calendar=ref(''),calendars=ref([]),scheduleSpec=ref(''),weekly=ref([]),exceptions=ref([])
 const create=ref(false),booking=ref({serviceId:'',date:lagosDate(),choice:'',name:'',email:''}),times=ref([])
 const writable=computed(()=>integrations.value?.writable)
+const savedCalendarName=computed(()=>{
+  const id=integrations.value?.calendarId
+  return calendars.value.find((entry)=>entry.id===id)?.summary || id || ''
+})
+const scheduleDialog=ref(null),discardDialog=ref(null),discardTarget=ref('')
+let scheduleBaseline='',catalogueBaseline=''
+const scheduleDraft=()=>JSON.stringify({weekly:weekly.value,exceptions:exceptions.value})
+function keepEditing() {
+  discardDialog.value?.close()
+  discardTarget.value=''
+}
+function discardChanges() {
+  const target=discardTarget.value
+  keepEditing()
+  if (target==='schedule') closeSchedule(true)
+  else closeServiceEditor(true)
+}
+const serviceDialog=ref(null),deleteDialog=ref(null),deleteTarget=ref(null)
+const catalogueActions=computed(()=>['services','categories'].includes(section.value))
+const recordType=computed(()=>section.value==='categories'?'category':'service')
+const serviceModal=computed(()=>catalogueActions.value && Boolean(editId.value))
+function closeSchedule(force=false) {
+  if (busy.value) return
+  if (force!==true && scheduleDraft()!==scheduleBaseline) {
+    discardTarget.value='schedule'
+    return
+  }
+  scheduleDialog.value?.close()
+  scheduleSpec.value=''
+  error.value=''
+}
+function closeDeleteDialog() {
+  deleteDialog.value?.close()
+  deleteTarget.value=null
+  error.value=''
+}
+function closeServiceEditor(force=false) {
+  if (busy.value) return
+  if (force!==true && JSON.stringify(form.value)!==catalogueBaseline) {
+    discardTarget.value='catalogue'
+    return
+  }
+  serviceDialog.value?.close()
+  editId.value=null
+  error.value=''
+}
 let sequence=0,timeSequence=0
 const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
-function scheduleRows(data) {return data.map((row)=>({...row,hours:row.hours || [],breaks:row.breaks || []}))}
-function edit(item={}) {editId.value=item._id||'new';form.value=clean(fields.value,item)}
+function scheduleRows(data) {return data.map((row)=>({...row,hours:(row.hours || []).map((interval)=>({...interval})),breaks:(row.breaks || []).map((interval)=>({...interval}))}))}
+function edit(item={}) {
+  editId.value=item._id||'new'
+  const values=section.value==='services'?{...item,priceNaira:(item.priceKobo??0)/100}:item
+  form.value=clean(fields.value,values)
+  catalogueBaseline=JSON.stringify(form.value)
+}
 function editSchedule(id) {
   scheduleSpec.value=id
   const record=data.value?.items.find((item)=>item.specialist===id)
   weekly.value=scheduleRows(record?.weekly || [])
   exceptions.value=scheduleRows(record?.exceptions || [])
+  scheduleBaseline=scheduleDraft()
 }
 async function fetchData() {
   if (store.user?.role!=='admin') return
@@ -31,7 +84,8 @@ async function fetchData() {
   if (!Object.hasOwn(sections,active)) {data.value=null;return}
   busy.value=true;error.value='';notice.value='';data.value=null;editId.value=null;create.value=false;scheduleSpec.value=''
   try {
-    const [result,config,policy]=await Promise.all([request('/admin/'+(active || 'analytics')+(active && !['integrations','settings'].includes(active)?'?page='+page.value:'')),request('/admin/integrations'),request('/policy')])
+    const query=new URLSearchParams({page:page.value,...(active==='appointments' && route.query.appointment?{appointment:route.query.appointment}:{})})
+    const [result,config,policy]=await Promise.all([request('/admin/'+(active || 'analytics')+'?'+query),request('/admin/integrations'),request('/policy')])
     if (marker!==sequence) return
     data.value=result;integrations.value=config;rules.value=policy;calendar.value=config.calendarId||''
     if (['services','specialists','schedules','appointments'].includes(active)) {
@@ -44,15 +98,15 @@ async function fetchData() {
   } catch(failure) {if(marker===sequence) error.value=failure.message}
   finally {if(marker===sequence) busy.value=false}
 }
-watch(section,()=>{if(page.value===1) fetchData();else page.value=1})
+watch([section,()=>route.query.appointment],()=>{if(page.value===1) fetchData();else page.value=1})
 watch(page,fetchData)
 watch(()=>store.user?.id,()=>{if (!route.query.code) fetchData()},{immediate:true})
-async function action(task,{reload=true}={}) {
+async function action(task,{reload=true,success='Saved.'}={}) {
   busy.value=true;error.value='';notice.value=''
   try {
     await task()
     if (reload) await fetchData()
-    if (!error.value) notice.value='Saved.'
+    if (!error.value) notice.value=success
   } catch(failure) {error.value=failure.message}
   finally {busy.value=false}
 }
@@ -60,7 +114,24 @@ function save() {
   const active=section.value
   const isSettings=active==='settings'
   const isNew=editId.value==='new'&&!isSettings
-  return action(()=>request('/admin/'+active+(isNew||isSettings?'':'/'+editId.value),{method:isNew?'POST':'PATCH',body:form.value}))
+  const {priceNaira,...values}=form.value
+  const body=active==='services'?{...values,priceKobo:Math.round(priceNaira*100)}:form.value
+  return action(()=>request('/admin/'+active+(isNew||isSettings?'':'/'+editId.value),{method:isNew?'POST':'PATCH',body}))
+}
+function confirmCatalogueActionFor(item,kind) {
+  error.value=''
+  deleteTarget.value={item,kind}
+}
+function confirmCatalogueAction() {
+  const {item,kind}=deleteTarget.value
+  const endpoint='/admin/'+section.value+'/'+item._id+(kind==='delete'?'/permanent':'')
+  return action(async ()=>{
+    await request(endpoint,{method:'DELETE'})
+    closeDeleteDialog()
+  })
+}
+function restore(item) {
+  return action(()=>request('/admin/'+section.value+'/'+item._id,{method:'PATCH',body:{active:true}}))
 }
 function archive(item) {return action(()=>request('/admin/'+section.value+'/'+item._id,{method:'DELETE'}))}
 function saveSchedule() {return action(()=>request('/admin/schedules/'+scheduleSpec.value,{method:'PUT',body:{weekly:weekly.value,exceptions:exceptions.value}}))}
@@ -81,15 +152,43 @@ function addBooking() {
   if (!time) return
   return action(()=>request('/admin/appointments',{method:'POST',body:{serviceId,start:time.start,specialistId:time.specialistId,contact:{name,email}}}))
 }
-function update(item) {data.value.items=data.value.items.map((entry)=>entry._id===item._id?item:entry)}
+function update(item) {data.value.items=data.value.items.map((entry)=>entry._id===item._id?{...entry,...item}:entry)}
 function google(actionName) {
-  return action(async()=>{
-    const result=await request('/admin/integrations/google/'+actionName,{method:actionName==='calendar'?'PUT':'POST',body:actionName==='calendar'?{calendarId:calendar.value}:{}})
-    if(result.url) location.assign(result.url)
-  },{reload:actionName!=='connect'})
+  if (actionName==='connect') {
+    const tab=window.open('', '_blank')
+    if (!tab) {
+      error.value='Allow pop-ups for Reset, then try connecting Google Calendar again.'
+      return
+    }
+    tab.opener=null
+    return action(async()=>{
+      try {
+        const {url}=await request('/admin/integrations/google/connect',{method:'POST',body:{}})
+        tab.location.replace(url)
+      } catch (failure) {
+        tab.close()
+        throw failure
+      }
+    },{reload:false})
+  }
+  if (actionName==='calendar') {
+    return action(async ()=>{
+      const result=await request('/admin/integrations/google/calendar',{method:'PUT',body:{calendarId:calendar.value}})
+      data.value.calendarId=result.calendarId
+      integrations.value.calendarId=result.calendarId
+      calendar.value=result.calendarId
+    },{reload:false,success:'Studio calendar saved.'})
+  }
+  return action(()=>request('/admin/integrations/google/'+actionName,{method:'POST',body:{}}))
 }
 onMounted(async()=>{
-  if (section.value!=='integrations' || !route.query.code) return
+  if (section.value!=='integrations') return
+  if (route.query.error) {
+    await router.replace('/admin/integrations')
+    error.value='Google Calendar connection was cancelled or declined.'
+    return
+  }
+  if (!route.query.code) return
   const {code,state}=route.query
   readFragment()
   await router.replace('/admin/integrations')
@@ -110,6 +209,7 @@ onMounted(async()=>{
       <template v-if="data">
         <template v-if="!section"><div class="people-grid"><article><h3>Customers</h3><p>{{data.customers}}</p></article><article><h3>Failed jobs</h3><p>{{data.failedJobs}}</p></article><article v-for="entry in data.appointments" :key="entry._id"><h3>{{entry._id.replaceAll('_',' ')}}</h3><p>{{entry.count}}</p></article></div></template>
         <template v-else-if="section==='appointments'">
+          <RouterLink v-if="route.query.appointment" class="text-link" to="/admin/appointments">View all appointments</RouterLink>
           <button v-if="writable" class="button small" @click="create=!create">{{create?'Close booking form':'Create booking'}}</button>
           <form v-if="create" class="panel fields compact" @submit.prevent="addBooking">
             <label>Service<select v-model="booking.serviceId" required><option value="">Choose service</option><option v-for="item in services.filter((item)=>item.active)" :key="item._id" :value="item._id">{{item.name}}</option></select></label>
@@ -122,9 +222,10 @@ onMounted(async()=>{
         </template>
         <template v-else-if="section==='schedules'">
           <p>Weekly hours are in WAT. Add a dated exception with empty hours to mark a day off.</p>
-          <ul class="admin-list"><li v-for="item in data.items" :key="item._id"><button class="text-link" @click="editSchedule(item.specialist)">{{people.find((person)=>person._id===item.specialist)?.name || item.specialist}}</button><span>{{item.weekly.length}} working days · {{item.exceptions.length}} exceptions</span></li></ul>
+          <ul class="admin-list"><li v-for="item in data.items" :key="item._id"><button class="text-link" type="button" aria-haspopup="dialog" @click="editSchedule(item.specialist)">{{people.find((person)=>person._id===item.specialist)?.name || item.specialist}}</button><span>{{item.weekly.length}} working days · {{item.exceptions.length}} exceptions</span></li></ul>
           <label v-if="writable">Select specialist<select :value="scheduleSpec" @change="editSchedule($event.target.value)"><option value="">Choose specialist</option><option v-for="person in people" :key="person._id" :value="person._id">{{person.name}}</option></select></label>
-          <form v-if="scheduleSpec" class="fields panel" @submit.prevent="saveSchedule">
+          <AppModal v-if="scheduleSpec" ref="scheduleDialog" :title="'Schedule · '+(people.find((person)=>person._id===scheduleSpec)?.name || 'Specialist')" wide @request-close="closeSchedule">
+            <form class="fields panel" @submit.prevent="saveSchedule">
             <fieldset v-for="(rows,label) in {Weekly:weekly,Exceptions:exceptions}" :key="label"><legend>{{label}}</legend>
               <div v-for="(row,index) in rows" :key="index" class="schedule-row">
                 <label v-if="label==='Weekly'">Day<select v-model.number="row.day" :disabled="!writable"><option v-for="(day,i) in days" :key="day" :value="i">{{day}}</option></select></label>
@@ -137,28 +238,60 @@ onMounted(async()=>{
               </div>
               <button v-if="writable" type="button" class="text-link" @click="rows.push({day:0,date:lagosDate(),hours:[],breaks:[]})">Add {{label==='Weekly'?'weekly day':'date exception'}}</button>
             </fieldset>
-            <button v-if="writable" class="button small" :disabled="busy">Save schedule</button>
-          </form>
+              <p v-if="error" class="error" role="alert">{{error}}</p>
+              <div class="actions modal-actions">
+                <button class="text-link" type="button" :disabled="busy" @click="closeSchedule">{{writable?'Cancel':'Close'}}</button>
+                <button v-if="writable" class="button small" :disabled="busy">Save schedule</button>
+              </div>
+            </form>
+          </AppModal>
         </template>
         <template v-else-if="section==='integrations'">
-          <dl class="integration-list"><div><dt>Payments</dt><dd>{{data.payment}}</dd></div><div><dt>Email</dt><dd>{{data.email}}</dd></div><div><dt>Calendar</dt><dd>{{data.calendar}}<span v-if="data.calendarId"> · {{data.calendarId}}</span></dd></div></dl>
-          <div v-if="writable" class="actions"><button v-if="data.calendar==='Google disconnected'" class="button small" :disabled="busy" @click="google('connect')">Connect Google Calendar</button><template v-if="data.calendar==='Google connected'"><button class="text-link" :disabled="busy" @click="google('disconnect')">Disconnect Google</button><label>Studio calendar<select v-model="calendar"><option value="">Choose calendar</option><option v-for="entry in calendars" :key="entry.id" :value="entry.id">{{entry.summary}}</option></select></label><button class="button small" :disabled="busy || !calendar" @click="google('calendar')">Save calendar</button></template><button class="text-link" :disabled="busy" @click="google('sync')">Queue calendar sync</button></div>
+          <dl class="integration-list"><div><dt>Payments</dt><dd>{{data.payment}}</dd></div><div><dt>Email</dt><dd>{{data.email}}</dd></div><div><dt>Calendar</dt><dd>{{data.calendar}}</dd></div><div v-if="savedCalendarName"><dt>Saved studio calendar</dt><dd>{{savedCalendarName}}</dd></div></dl>
+          <div v-if="writable" class="actions"><button v-if="['Google disconnected','Google reconnect required'].includes(data.calendar)" class="button small" :disabled="busy" @click="google('connect')">{{data.calendar==='Google reconnect required'?'Reconnect Google Calendar':'Connect Google Calendar'}}</button><template v-if="data.calendar==='Google connected'"><button class="text-link" :disabled="busy" @click="google('disconnect')">Disconnect Google</button><label>Studio calendar<select v-model="calendar" :disabled="busy"><option value="">Choose calendar</option><option v-for="entry in calendars" :key="entry.id" :value="entry.id">{{entry.summary}}</option></select></label><button v-if="calendar && calendar!==data.calendarId" class="button small" :disabled="busy" @click="google('calendar')">{{busy?'Saving…':'Save calendar'}}</button></template><button v-if="data.calendarId && data.calendar==='Google connected'" class="text-link" :disabled="busy" @click="google('sync')">Queue calendar sync</button></div>
+          <ul v-if="data.calendarSync?.length" class="admin-list" aria-label="Upcoming calendar sync status">
+            <li v-for="entry in data.calendarSync" :key="entry._id"><span>{{entry._id}}</span><span>{{entry.count}}</span></li>
+          </ul>
           <h3>Failed jobs</h3><p v-if="!data.failedJobs.length">No failed jobs.</p><ul class="admin-list"><li v-for="job in data.failedJobs" :key="job._id"><span>{{job.type}}</span><span>{{job.attempts}} attempts</span></li></ul>
         </template>
         <template v-else-if="fields.length">
-          <button v-if="writable && section!=='settings'" class="button small" @click="edit()">Add {{section==='categories'?'category':section.slice(0,-1)}}</button>
-          <ul v-if="section!=='settings'" class="admin-list"><li v-for="item in data.items" :key="item._id"><span>{{item.name}} · {{item.active?'Active':'Archived'}}</span><div v-if="writable" class="actions"><button class="text-link" @click="edit(item)">Edit</button><button v-if="item.active" class="text-link" @click="archive(item)">Archive</button></div></li></ul>
-          <form v-if="editId" class="panel fields compact" @submit.prevent="save">
+          <button v-if="writable && section!=='settings'" class="button small" :aria-haspopup="catalogueActions?'dialog':undefined" @click="edit()">Add {{section==='categories'?'category':section.slice(0,-1)}}</button>
+          <ul v-if="section!=='settings'" class="admin-list">
+            <li v-for="item in data.items" :key="item._id">
+              <span>{{item.name}} · {{item.active?'Active':'Archived'}}<small v-if="section==='categories'" class="block">{{item.activeServices}} active · {{item.archivedServices}} archived services</small></span>
+              <div v-if="writable" class="actions">
+                <button class="text-link" type="button" :aria-haspopup="catalogueActions?'dialog':undefined" @click="edit(item)">Edit</button>
+                <button v-if="item.active" class="text-link" type="button" @click="section==='categories'?confirmCatalogueActionFor(item,'archive'):archive(item)">Archive</button>
+                <button v-if="catalogueActions && !item.active" class="text-link" type="button" :disabled="busy" @click="restore(item)">Restore</button>
+                <button v-if="catalogueActions" class="text-link" type="button" aria-haspopup="dialog" :disabled="busy" @click="confirmCatalogueActionFor(item,'delete')">Delete</button>
+              </div>
+            </li>
+          </ul>
+          <component :is="serviceModal?AppModal:'div'" v-if="editId" ref="serviceDialog" :title="serviceModal?(editId==='new'?'Add ':'Edit ')+recordType:undefined" @request-close="closeServiceEditor">
+          <form class="panel fields compact" @submit.prevent="save">
             <label v-for="field in fields" :key="field.key" :class="{check:field.type==='checkbox'}">{{field.label}}
               <textarea v-if="field.type==='textarea'" v-model="form[field.key]" required :disabled="!writable"/>
               <select v-else-if="field.type==='category'" v-model="form[field.key]" required><option value="">Choose category</option><option v-for="entry in categories" :key="entry._id" :value="entry._id">{{entry.name}}</option></select>
               <select v-else-if="field.type==='services'" v-model="form[field.key]" multiple><option v-for="entry in services" :key="entry._id" :value="entry._id">{{entry.name}}</option></select>
               <input v-else-if="field.type==='checkbox'" v-model="form[field.key]" type="checkbox">
-              <input v-else-if="field.type==='number'" v-model.number="form[field.key]" type="number" min="0" required :disabled="!writable">
+              <input v-else-if="field.type==='number'" v-model.number="form[field.key]" type="number" :min="field.min ?? 0" :max="field.max" :step="field.step ?? 1" required :disabled="!writable">
               <input v-else v-model.trim="form[field.key]" required :disabled="!writable">
             </label>
-            <button v-if="writable" class="button small" :disabled="busy">Save changes</button>
+            <p v-if="serviceModal && error" class="error" role="alert">{{error}}</p>
+            <div v-if="writable" class="actions" :class="{'modal-actions':serviceModal}">
+              <button v-if="serviceModal" type="button" class="text-link" :disabled="busy" @click="closeServiceEditor">Cancel</button>
+              <button class="button small" :disabled="busy">{{serviceModal && editId==='new'?'Create '+recordType:'Save changes'}}</button>
+            </div>
           </form>
+          </component>
+          <AppModal v-if="deleteTarget" ref="deleteDialog" :title="(deleteTarget.kind==='archive'?'Archive ':'Delete ')+recordType+'?'" @request-close="!busy && closeDeleteDialog()">
+            <p>{{deleteTarget.kind==='archive'?'Archive':'Permanently delete'}} <strong>{{deleteTarget.item.name}}</strong>?</p>
+            <p v-if="error" class="error" role="alert">{{error}}</p>
+            <template #actions>
+              <button class="text-link" type="button" autofocus :disabled="busy" @click="closeDeleteDialog">Cancel</button>
+              <button class="button small" type="button" :disabled="busy" @click="confirmCatalogueAction">{{busy?'Working…':(deleteTarget.kind==='archive'?'Archive ':'Delete ')+recordType}}</button>
+            </template>
+          </AppModal>
         </template>
         <ul v-else class="admin-list"><li v-for="item in data.items" :key="item._id"><span>{{section==='customers'?item.name:item.action}}</span><span>{{section==='customers'?item.email+(item.verified?' · Verified':' · Unverified'):new Date(item.createdAt).toLocaleString('en-NG',{timeZone:'Africa/Lagos'})+' WAT'}}</span></li></ul>
         <p v-if="data.items && !data.items.length">No records found.</p>
@@ -166,5 +299,12 @@ onMounted(async()=>{
       </template>
       <button v-else-if="error" class="text-link" @click="fetchData">Retry</button>
     </template>
+    <AppModal v-if="discardTarget" ref="discardDialog" title="Discard unsaved changes?" @request-close="keepEditing">
+      <p>Your edits will be lost if you close this form.</p>
+      <template #actions>
+        <button class="text-link" type="button" @click="discardChanges">Discard changes</button>
+        <button class="button small" type="button" autofocus @click="keepEditing">Keep editing</button>
+      </template>
+    </AppModal>
   </section>
 </template>

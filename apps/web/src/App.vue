@@ -3,6 +3,7 @@ import { ref,watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { studioLocation } from '@reset/contracts'
 import { session } from './api.js'
+import Notifications from './Notifications.vue'
 const route=useRoute()
 const store=session()
 const open=ref(false)
@@ -22,6 +23,7 @@ watch(()=>route.path,()=>{open.value=false})
         <RouterLink to="/contact">Contact</RouterLink>
         <RouterLink :to="store.user?.role==='admin'?'/admin':store.user?'/account':'/login'">{{store.user?.role==='admin'?'Admin':store.user?'Account':'Sign in'}}</RouterLink>
       </nav>
+      <Notifications compact />
       <RouterLink class="button small header-book" to="/booking">Book a visit <span aria-hidden="true">↗</span></RouterLink>
     </div>
   </header>

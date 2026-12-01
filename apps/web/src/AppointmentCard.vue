@@ -53,6 +53,9 @@ async function change(kind) {
       <button v-if="!item.balancePaidAt" class="text-link" :disabled="busy" @click="change('balance')">Record balance paid</button>
       <template v-if="item.status==='confirmed' && new Date(item.start)<=new Date()"><button class="text-link" :disabled="busy" @click="change('completed')">Mark completed</button><button class="text-link" :disabled="busy" @click="change('no_show')">Mark no show</button></template>
     </div>
+    <p v-if="admin && item.paymentStatus">Deposit {{item.paymentStatus.replaceAll('_',' ')}}</p>
+    <button v-if="admin && canWrite && item.status==='cancelled' && item.paymentStatus==='paid'" class="text-link" :disabled="busy" @click="mode=mode==='refund'?'':'refund'">Refund test deposit</button>
+    <div v-if="mode==='refund'"><p>Queue a full test deposit refund?</p><button type="button" class="button small" :disabled="busy" @click="change('refund')">Queue refund</button></div>
     <div v-if="mode==='cancel'"><p>Cancel this appointment? {{rules?.refundPolicy}}</p><button class="button small" :disabled="busy" @click="change('cancel')">Confirm cancellation</button></div>
     <form v-if="mode==='reschedule'" class="fields" @submit.prevent="change('reschedule')">
       <label>New date<input v-model="date" type="date" :min="lagosDate()" required></label>
