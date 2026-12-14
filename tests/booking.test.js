@@ -294,6 +294,7 @@ async function signInFixture(role) {
 test('Paystack initialization and verification bind the amount and currency and release a declined hold',async()=>{
   const original=config.paystack
   config.paystack='fixture-only'
+  let providerStatus='abandoned'
   const fetch=vi.fn(async (url,options)=>{
     if (url.endsWith('/initialize')) {
       const {reference,amount,currency}=JSON.parse(options.body)
@@ -302,7 +303,7 @@ test('Paystack initialization and verification bind the amount and currency and 
       return new Response(JSON.stringify({status:true,data:{reference,authorization_url:'https://checkout.paystack.com/fixture'}}))
     }
     const reference=url.split('/').at(-1)
-    return new Response(JSON.stringify({status:true,data:{status:'failed',reference,amount:93750,currency:'NGN',domain:'test'}}))
+    return new Response(JSON.stringify({status:true,data:{status:providerStatus,reference,amount:93750,currency:'NGN',domain:'test'}}))
   })
   vi.stubGlobal('fetch',fetch)
   try {
@@ -313,6 +314,17 @@ test('Paystack initialization and verification bind the amount and currency and 
     expect(duplicate).toEqual(first)
     expect(fetch).toHaveBeenCalledTimes(1)
     const endpoint=path+'/payments/'+first.reference+'/status'
+    const waiting=(await api.get(endpoint).set(headers(held.guestToken)).expect(200)).body
+    expect(waiting.status).toBe('pending')
+    expect(waiting.appointment.status).toBe('pending_payment')
+    expect(await Lock.countDocuments({appointmentId:held._id})).toBeGreaterThan(0)
+    const jobKey='verify-payment:'+first.reference
+    await Job.updateOne({key:jobKey},{$set:{nextRun:new Date(0)}})
+    expect(await runJob()).toBe(true)
+    expect((await Job.findOne({key:jobKey})).state).toBe('queued')
+    expect((await Payment.findOne({reference:first.reference})).status).toBe('pending')
+    expect(await Lock.countDocuments({appointmentId:held._id})).toBeGreaterThan(0)
+    providerStatus='failed'
     const failure=(await api.get(endpoint).set(headers(held.guestToken)).expect(200)).body
     expect(failure.status).toBe('failed')
     expect(failure.appointment.status).toBe('expired')
@@ -419,15 +431,23 @@ test('calendar jobs recover expired leases, reconcile duplicates, update and del
   }
 })
 
-test('a test refund dispatch is idempotent, verifies provider records, and queues confirmation',async()=>{
+test('a test refund dispatch is idempotent, verifies provider records, and sends a simulator confirmation',async()=>{
   const admin=await signInFixture('admin')
   const {item,reference}=await confirmed((await times())[0].start)
   await api.post(path+'/appointments/'+item._id+'/cancel').set(headers(item.guestToken)).send({}).expect(200)
   await Payment.updateOne({reference},{$set:{provider:'paystack',providerTransactionId:'77'}})
-  const prior={adminWrites:config.adminWrites,paystack:config.paystack}
-  Object.assign(config,{adminWrites:true,paystack:'fixture-only'})
+  await Appointment.updateOne({_id:item._id},{$set:{'contact.email':'delivered@resend.dev'}})
+  const prior={adminWrites:config.adminWrites,paystack:config.paystack,resend:config.resend}
+  Object.assign(config,{adminWrites:true,paystack:'fixture-only',resend:'fixture-only'})
   let refundStatus='pending'
   const fetch=vi.fn(async (url,options)=>{
+    if (url==='https://api.resend.com/emails') {
+      const message=JSON.parse(options.body)
+      expect(message.to).toEqual(['delivered@resend.dev'])
+      expect(message.subject).toBe('Your Reset refund is confirmed')
+      expect(message.text).toContain('Refunded to your original payment method')
+      return new Response(JSON.stringify({id:'fixture-email'}))
+    }
     if (options.method==='POST') {
       expect(JSON.parse(options.body).transaction).toBe(reference)
       return new Response(JSON.stringify({status:true,data:{id:42}}))
@@ -450,7 +470,11 @@ test('a test refund dispatch is idempotent, verifies provider records, and queue
     expect((await Payment.findOne({reference})).status).toBe('refunded')
     expect(fetch.mock.calls.filter(([,options])=>options.method==='POST')).toHaveLength(1)
     expect(await Job.exists({type:'refund',state:'done',_id:job.id})).toBeTruthy()
-    expect(await Job.exists({type:'refund-confirmation',key:'refund-confirmation:'+reference,state:'queued'})).toBeTruthy()
+    const mailKey='refund-confirmation:'+reference
+    expect(await Job.exists({type:'refund-confirmation',key:mailKey,state:'queued'})).toBeTruthy()
+    await Job.updateOne({key:mailKey},{$set:{nextRun:new Date(0)}})
+    await runJob()
+    expect(await Job.exists({key:mailKey,state:'done',emailStatus:'accepted',emailProviderId:'fixture-email'})).toBeTruthy()
     expect(await Notice.exists({type:'refund',appointment:item._id,recipient:admin.user.id})).toBeTruthy()
   } finally {
     Object.assign(config,prior)
@@ -554,4 +578,72 @@ test('category lifecycle protects active and archived services and supports rest
     await api.delete(serviceUrl+'/permanent').set(auth()).expect(200)
     await api.delete(categoryUrl+'/permanent').set(auth()).expect(200,{deleted:true})
   } finally {config.adminWrites=prior}
+})
+
+test('a guest can release a hold before payment and make the time available again',async()=>{
+  const [time]=await times()
+  const item=(await hold(time.start).expect(201)).body
+  const endpoint=path+'/appointments/'+item._id+'/release'
+  await api.post(endpoint).set(headers()).expect(404)
+  const key=headers(item.guestToken)
+  const released=await api.post(endpoint).set(key).expect(200)
+  expect(released.body.status).toBe('cancelled')
+  expect((await api.post(endpoint).set(key).expect(200)).body).toEqual(released.body)
+  expect(await Lock.countDocuments({appointmentId:item._id})).toBe(0)
+  await checkout(item).expect(409)
+  const replacement=(await hold(time.start).expect(201)).body
+  const {reference}=(await checkout(replacement).expect(200)).body
+  await api.post(path+'/appointments/'+replacement._id+'/release').set(headers(replacement.guestToken)).expect(200)
+  expect((await complete(replacement,reference).expect(200)).body.status).toBe('payment_review')
+  expect((await Payment.findOne({reference})).status).toBe('refund_pending')
+})
+
+test('recording the studio balance prevents cancellation',async()=>{
+  const admin=await signInFixture('admin')
+  const {item}=await confirmed((await times())[0].start)
+  const previous=config.adminWrites
+  config.adminWrites=true
+  try {
+    const endpoint=path+'/admin/appointments/'+item._id
+    const paid=await api.patch(endpoint).set({...headers(),...admin.auth}).send({balancePaid:true}).expect(200)
+    expect(paid.body.balancePaidAt).toBeTruthy()
+    await api.post(endpoint+'/cancel').set({...headers(),...admin.auth}).send({}).expect(409)
+    await api.post(path+'/appointments/'+item._id+'/cancel').set(headers(item.guestToken)).send({}).expect(409)
+    expect((await Appointment.findById(item._id)).status).toBe('confirmed')
+  } finally {
+    config.adminWrites=previous
+  }
+})
+
+test('admin appointment filters and pagination use scheduled time',async()=>{
+  const admin=await signInFixture('admin')
+  const base=Date.now()
+  const fixture=(status,start,holdExpiresAt)=>({status,start:new Date(base+start),holdExpiresAt})
+  const [later,expired,first,activeHold,cancelled,completed,noShow,review]=await Appointment.create([
+    fixture('confirmed',172_800_000),
+    fixture('pending_payment',86_400_000,new Date(base-1000)),
+    fixture('confirmed',-86_400_000),
+    fixture('pending_payment',86_400_000,new Date(base+60_000)),
+    fixture('cancelled',259_200_000),
+    fixture('completed',345_600_000),
+    fixture('no_show',432_000_000),
+    fixture('payment_review',518_400_000)
+  ])
+  const endpoint=path+'/admin/appointments'
+  const get=(query)=>api.get(endpoint).set(admin.auth).query(query)
+  const all=(await get({status:'all',limit:100}).expect(200)).body.items
+  const starts=all.map((item)=>Date.parse(item.start))
+  expect(starts).toEqual([...starts].sort((a,b)=>a-b))
+  const earliest=(await get({status:'active',limit:1,page:1}).expect(200)).body
+  expect(earliest.items[0]._id).toBe(first.id)
+  const active=(await get({status:'active',limit:100}).expect(200)).body.items.map((item)=>item._id)
+  expect(active).toEqual(expect.arrayContaining([first.id,later.id,activeHold.id]))
+  expect(active).not.toContain(expired.id)
+  for (const [status,item] of Object.entries({expired,cancelled,completed,no_show:noShow,payment_review:review})) {
+    const filtered=(await get({status}).expect(200)).body.items
+    expect(filtered.find((entry)=>entry._id===item.id)?.status).toBe(status)
+  }
+  const linked=(await get({appointment:cancelled.id,status:'active'}).expect(200)).body.items
+  expect(linked.map((item)=>item._id)).toEqual([cancelled.id])
+  await get({status:'invalid'}).expect(400)
 })

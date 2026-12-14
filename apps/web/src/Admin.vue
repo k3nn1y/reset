@@ -8,6 +8,8 @@ import AppointmentCard from './AppointmentCard.vue'
 import AppModal from './AppModal.vue'
 const route=useRoute(),router=useRouter(),store=session()
 const sections={'':'Overview',appointments:'Appointments',customers:'Customers',specialists:'Specialists',categories:'Categories',services:'Services',schedules:'Schedules',integrations:'Integrations',settings:'Settings','audit-logs':'Audit log'}
+const appointmentFilters={all:'All appointments',active:'Active',completed:'Completed',cancelled:'Cancelled',expired:'Expired holds',no_show:'No-shows',payment_review:'Late payments & reviews'}
+const appointmentFilter=computed(()=>Object.hasOwn(appointmentFilters,route.query.status)?route.query.status:'all')
 const section=computed(()=>route.params.section||'')
 const fields=computed(()=>Object.hasOwn(groups,section.value)?groups[section.value]:[])
 const data=ref(null),integrations=ref(null),error=ref(''),notice=ref(''),busy=ref(false),page=ref(1)
@@ -84,9 +86,13 @@ async function fetchData() {
   if (!Object.hasOwn(sections,active)) {data.value=null;return}
   busy.value=true;error.value='';notice.value='';data.value=null;editId.value=null;create.value=false;scheduleSpec.value=''
   try {
-    const query=new URLSearchParams({page:page.value,...(active==='appointments' && route.query.appointment?{appointment:route.query.appointment}:{})})
+    const query=new URLSearchParams({page:page.value,...(active==='appointments'?(route.query.appointment?{appointment:route.query.appointment}:{status:appointmentFilter.value}):{})})
     const [result,config,policy]=await Promise.all([request('/admin/'+(active || 'analytics')+'?'+query),request('/admin/integrations'),request('/policy')])
     if (marker!==sequence) return
+    if (active==='appointments' && page.value>1 && !result.items.length) {
+      page.value=Math.max(1,Math.min(page.value-1,Math.ceil(result.total/result.limit)))
+      return
+    }
     data.value=result;integrations.value=config;rules.value=policy;calendar.value=config.calendarId||''
     if (['services','specialists','schedules','appointments'].includes(active)) {
       const refs=await Promise.all([request('/admin/categories?limit=100'),request('/admin/services?limit=100'),request('/admin/specialists?limit=100')])
@@ -98,7 +104,7 @@ async function fetchData() {
   } catch(failure) {if(marker===sequence) error.value=failure.message}
   finally {if(marker===sequence) busy.value=false}
 }
-watch([section,()=>route.query.appointment],()=>{if(page.value===1) fetchData();else page.value=1})
+watch([section,()=>route.query.appointment,appointmentFilter],()=>{if(page.value===1) fetchData();else page.value=1})
 watch(page,fetchData)
 watch(()=>store.user?.id,()=>{if (!route.query.code) fetchData()},{immediate:true})
 async function action(task,{reload=true,success='Saved.'}={}) {
@@ -152,7 +158,7 @@ function addBooking() {
   if (!time) return
   return action(()=>request('/admin/appointments',{method:'POST',body:{serviceId,start:time.start,specialistId:time.specialistId,contact:{name,email}}}))
 }
-function update(item) {data.value.items=data.value.items.map((entry)=>entry._id===item._id?{...entry,...item}:entry)}
+function update() { return fetchData() }
 function google(actionName) {
   if (actionName==='connect') {
     const tab=window.open('', '_blank')
@@ -205,6 +211,11 @@ onMounted(async()=>{
       <div class="section-head"><p>{{integrations && !writable?'Read-only demo workspace':'Studio operations'}}</p><button class="text-link" @click="action(async()=>{await request('/auth/logout',{method:'POST',publicOnly:true});store.set(null);await router.push('/login')},{reload:false})">Sign out</button></div>
       <nav class="chips" aria-label="Admin sections"><RouterLink v-for="(label,key) in sections" :key="key" :to="'/admin'+(key?'/'+key:'')" :aria-current="section===key?'page':undefined">{{label}}</RouterLink></nav>
       <h2>{{Object.hasOwn(sections,section)?sections[section]:'Section not found'}}</h2>
+      <nav v-if="section==='appointments' && !route.query.appointment" class="chips" aria-label="Appointment status">
+        <RouterLink v-for="(label,status) in appointmentFilters" :key="status" v-slot="{href,navigate}" :to="{path:'/admin/appointments',query:status==='all'?{}:{status}}" custom>
+          <a :href="href" :aria-current="appointmentFilter===status?'page':undefined" @click="navigate">{{label}}</a>
+        </RouterLink>
+      </nav>
       <p v-if="busy" role="status">Working…</p><p v-if="error" class="error" role="alert">{{error}}</p><p v-if="notice" class="notice" role="status">{{notice}}</p>
       <template v-if="data">
         <template v-if="!section"><div class="people-grid"><article><h3>Customers</h3><p>{{data.customers}}</p></article><article><h3>Failed jobs</h3><p>{{data.failedJobs}}</p></article><article v-for="entry in data.appointments" :key="entry._id"><h3>{{entry._id.replaceAll('_',' ')}}</h3><p>{{entry.count}}</p></article></div></template>
@@ -218,6 +229,7 @@ onMounted(async()=>{
             <label>Name<input v-model.trim="booking.name" required minlength="2"></label><label>Email<input v-model.trim="booking.email" type="email" required></label>
             <button class="button small" :disabled="busy">Create confirmed booking</button>
           </form>
+          <p v-if="!data.items.length">No appointments{{appointmentFilter==='all'?'':' in this view'}}.</p>
           <AppointmentCard v-for="item in data.items" :key="item._id" :item="item" :rules="rules" admin :can-write="writable" @updated="update"/>
         </template>
         <template v-else-if="section==='schedules'">

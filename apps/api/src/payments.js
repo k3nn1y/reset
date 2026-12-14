@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Router } from 'express'
-import { Appointment, Payment } from './models.js'
+import { Appointment, Lock, Payment } from './models.js'
 import { appointmentView, owned, settle } from './booking.js'
 import { config } from './config.js'
 import { enqueue, minutes, mutate, problem } from './core.js'
@@ -13,7 +13,13 @@ payments.post('/appointments/:id/payment',async (req,res)=>{
     const appointment = await owned(req.params.id,req,session)
     if (appointment.status!=='pending_payment' || appointment.holdExpiresAt<=new Date()) throw problem(409,'hold_expired','Your hold has ended. Choose a new time.')
     let payment = await Payment.findOne({appointment:appointment.id}).session(session)
-    if (!payment) [payment] = await Payment.create([{appointment:appointment.id,reference:randomUUID(),amountKobo:appointment.snapshot.depositKobo,currency:'NGN',provider:config.paystack?'paystack':'mock',status:'pending'}],{session})
+    if (!payment) {
+      // Serialize checkout creation with hold release.
+      appointment.version++
+      await appointment.save({session})
+      const [created] = await Payment.create([{appointment:appointment.id,reference:randomUUID(),amountKobo:appointment.snapshot.depositKobo,currency:'NGN',provider:config.paystack?'paystack':'mock',status:'pending'}],{session})
+      payment=created
+    }
     return {reference:payment.reference,mode:payment.provider}
   })
   if (result.mode==='mock') return res.json(result)
@@ -42,6 +48,21 @@ payments.post('/appointments/:id/payment',async (req,res)=>{
     await Payment.updateOne({_id:payment.id,checkoutLeaseUntil:lease},{$unset:{checkoutLeaseUntil:1}})
   }
 })
+payments.post('/appointments/:id/release',async (req,res)=>{
+  parse(objectId,req.params.id)
+  const result=await mutate(req,async (session)=>{
+    const appointment=await owned(req.params.id,req,session)
+    if (['cancelled','expired'].includes(appointment.status)) return appointmentView(appointment)
+    if (appointment.status!=='pending_payment') throw problem(409,'release_unavailable','This hold can no longer be released.')
+    await Payment.updateOne({appointment:appointment.id,status:'pending'},{$set:{status:'abandoned'}},{session})
+    await Lock.deleteMany({appointmentId:appointment.id},{session})
+    appointment.set({status:'cancelled',holdExpiresAt:null})
+    appointment.version++
+    await appointment.save({session})
+    return appointmentView(appointment)
+  })
+  res.json(result)
+})
 payments.get('/payments/:reference/status',async (req,res)=>{
   let payment = await Payment.findOne({reference:req.params.reference})
   if (!payment) throw problem(404,'not_found','Payment not found.')
@@ -59,7 +80,7 @@ payments.post('/payments/:reference/abandon',async (req,res)=>{
   const payment=await Payment.findOne({reference:req.params.reference})
   if (!payment) throw problem(404,'not_found','Payment not found.')
   await owned(payment.appointment,req)
-  const appointment=await settle(payment.reference,{status:'abandoned',reference:payment.reference,amount:payment.amountKobo,currency:payment.currency,domain:'test'})
+  const appointment=await settle(payment.reference,{status:'abandoned',reference:payment.reference,amount:payment.amountKobo,currency:payment.currency,domain:'test'},{cancelledByCustomer:true})
   const latest=await Payment.findById(payment.id)
   res.json({status:latest.status,appointment})
 })
