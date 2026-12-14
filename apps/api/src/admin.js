@@ -11,9 +11,9 @@ export const contactSchema = z.object({name,email})
 export const targetSchema = z.object({start:z.iso.datetime({offset:true}),specialistId:objectId.optional()})
 export const bookingSchema = targetSchema.extend({serviceId:objectId,contact:contactSchema})
 const listSchema=z.object({page:z.coerce.number().int().min(1).max(10000).default(1),limit:z.coerce.number().int().min(1).max(100).default(25)})
-export async function list(model,query,filter={},projection=null) {
+export async function list(model,query,filter={},projection=null,sort={createdAt:-1,_id:-1}) {
   const {page,limit}=parse(listSchema,query)
-  const [items,total]=await Promise.all([model.find(filter,projection).sort({createdAt:-1,_id:-1}).skip((page-1)*limit).limit(limit).lean(),model.countDocuments(filter)])
+  const [items,total]=await Promise.all([model.find(filter,projection).sort(sort).skip((page-1)*limit).limit(limit).lean(),model.countDocuments(filter)])
   return {items,total,page,limit}
 }
 export const admin=Router()
@@ -25,11 +25,30 @@ admin.get('/analytics',async (_req,res)=>{
   ])
   res.json({appointments,customers,failedJobs:issues})
 })
+const appointmentFilters=z.enum(['all','active','completed','cancelled','expired','no_show','payment_review']).default('all')
 admin.get('/appointments',async (req,res)=>{
-  const result=await list(Appointment,req.query,req.query.appointment?{_id:parse(objectId,req.query.appointment)}:{})
-  const payments=await Payment.find({appointment:{$in:result.items.map((item)=>item._id)}},'appointment status').lean()
-  const statuses=new Map(payments.map((payment)=>[String(payment.appointment),payment.status]))
-  res.json({...result,items:result.items.map((item)=>({...appointmentView(item),paymentStatus:statuses.get(String(item._id))}))})
+  const status=parse(appointmentFilters,req.query.status)
+  const now=new Date()
+  const filters={
+    all:{},
+    active:{$or:[{status:'confirmed'},{status:'pending_payment',holdExpiresAt:{$gt:now}}]},
+    completed:{status:'completed'},
+    cancelled:{status:'cancelled'},
+    expired:{$or:[{status:'expired'},{status:'pending_payment',holdExpiresAt:{$lte:now}}]},
+    no_show:{status:'no_show'},
+    payment_review:{status:'payment_review'}
+  }
+  const filter=req.query.appointment?{_id:parse(objectId,req.query.appointment)}:filters[status]
+  const result=await list(Appointment,req.query,filter,null,{start:1,_id:1})
+  const payments=await Payment.find({appointment:{$in:result.items.map((item)=>item._id)}},'appointment status reference').lean()
+  const pendingKeys=payments.filter((payment)=>payment.status==='refund_pending').map((payment)=>'refund:'+payment.reference)
+  const failedRefunds=pendingKeys.length?await Job.find({key:{$in:pendingKeys},state:'failed'},'key').lean():[]
+  const failedKeys=new Set(failedRefunds.map(({key})=>key))
+  const byAppointment=new Map(payments.map((payment)=>[String(payment.appointment),payment]))
+  res.json({...result,items:result.items.map((item)=>{
+    const payment=byAppointment.get(String(item._id))
+    return {...appointmentView(item),paymentStatus:payment?.status,refundNeedsAttention:failedKeys.has('refund:'+payment?.reference)}
+  })})
 })
 admin.post('/appointments/:id/refund',async (req,res)=>{
   parse(objectId,req.params.id)

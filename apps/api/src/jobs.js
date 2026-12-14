@@ -58,7 +58,8 @@ async function mail(job) {
     to=appointment.contact.email
     subject=job.type==='reminder'?(job.payload.offset===2?'Your Reset appointment is in two hours':job.payload.offset && job.payload.offset!==24?'Your Reset appointment is coming up':'Your Reset appointment is tomorrow'):subjects[job.type]
     text=subject+'\n'+appointment.snapshot.name+' · '+when.format(appointment.start)+' WAT'
-    if (['deposit','refund-confirmation'].includes(job.type)) text+='\n'+money(appointment.snapshot.depositKobo)
+    if (job.type==='deposit') text+='\n'+money(appointment.snapshot.depositKobo)
+    if (job.type==='refund-confirmation') text+='\nRefunded to your original payment method: '+money(appointment.snapshot.depositKobo)
     const guestLink=guestToken && !appointment.customer
     target=link(guestLink?'/manage/'+id:'/account',guestLink?unseal(guestToken):null)
   }
@@ -113,8 +114,11 @@ async function verify(job) {
   const payment=await Payment.findOne({reference:job.payload.reference,provider:'paystack',status:{$in:['pending','failed','abandoned']}})
   if (!payment) return
   const verified=await paystack.verify(payment.reference)
-  if (['success','failed','abandoned'].includes(verified.status)) await settle(payment.reference,verified)
-  else if (payment.status==='pending' && +payment.createdAt+hours(1)>Date.now()) throw new Error('Payment verification pending')
+  if (['success','failed','abandoned'].includes(verified.status)) {
+    const appointment=await settle(payment.reference,verified)
+    if (verified.status!=='abandoned' || appointment?.status!=='pending_payment') return
+  }
+  if (payment.status==='pending' && +payment.createdAt+hours(1)>Date.now()) throw new Error('Payment verification pending')
 }
 async function finishRefund(payment,refundId) {
   await transaction(async (session)=>{
@@ -171,7 +175,7 @@ export async function runJob() {
     const delivery=await (handlers[job.type] || mail)(job)
     const outcome=delivery ? {emailStatus:delivery.status,...(delivery.providerId?{emailProviderId:delivery.providerId}:{})} : {}
     await Job.updateOne(filter,{$set:{state:'done',...outcome},$unset:{leaseUntil:1,leaseId:1,payload:1}})
-  } catch {
+  } catch (error) {
     const terminal=job.attempts>=8
     await transaction(async (session)=>{
       const result=await Job.updateOne(filter,{$set:{state:terminal?'failed':'queued',nextRun:new Date(Date.now()+Math.min(2**job.attempts*15000,3600_000))},$unset:{leaseUntil:1,leaseId:1}},{session})
@@ -183,7 +187,12 @@ export async function runJob() {
         await adminNotice('job-failure',job.id,'A background job needs attention','/admin/integrations',session)
       }
     })
-    console.error(JSON.stringify({jobId:job.id,type:job.type,state:terminal?'failed':'queued'}))
+    const networkCode=error?.cause?.code
+    console.error(JSON.stringify({
+      jobId:job.id,type:job.type,state:terminal?'failed':'queued',
+      providerStatus:Number.isInteger(error?.providerStatus)?error.providerStatus:undefined,
+      networkCode:typeof networkCode==='string' && /^[A-Z0-9_]{1,48}$/.test(networkCode)?networkCode:undefined
+    }))
   }
   return true
 }

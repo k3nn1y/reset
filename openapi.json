@@ -1421,6 +1421,27 @@
         }
       }
     },
+    "/appointments/{id}/release": {
+      "post": {
+        "summary": "Release an unpaid appointment hold",
+        "security": [
+          {"Bearer": []},
+          {"Guest": []}
+        ],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-fA-F0-9]{24}$"}},
+          {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "minLength": 12, "maxLength": 100}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The hold was released or had already ended",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Appointment"}}}
+          },
+          "404": {"description": "Appointment not found"},
+          "409": {"description": "The appointment can no longer be released"}
+        }
+      }
+    },
     "/appointments/{id}/payment": {
       "post": {
         "summary": "Initialize the test deposit",
@@ -3088,13 +3109,23 @@
     },
     "/admin/appointments": {
       "get": {
-        "summary": "List studio bookings",
+        "summary": "List studio bookings by scheduled start time",
         "security": [
           {
             "Bearer": []
           }
         ],
         "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Filter by booking status. Active includes confirmed bookings and current deposit holds. Expired includes holds that have passed their deadline.",
+            "schema": {
+              "type": "string",
+              "enum": ["all", "active", "completed", "cancelled", "expired", "no_show", "payment_review"],
+              "default": "all"
+            }
+          },
           {
             "name": "page",
             "in": "query",

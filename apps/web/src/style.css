@@ -49,6 +49,9 @@
   .eyebrow {font-size:.74rem;text-transform:uppercase;letter-spacing:.17em;font-weight:680;color:#51483b}
   .lede {font-size:clamp(1.05rem,1.65vw,1.24rem);line-height:1.6}
   .actions {display:flex;align-items:center;gap:.7rem 1.25rem;flex-wrap:wrap}
+  .booking-step {display:grid;gap:1rem}
+  .booking-step-label {font-size:.85rem;font-weight:650}
+  .booking-step > .text-link {justify-self:start}
   .hero .actions {margin-top:1.5rem}
   .service-band {background:#e8e2d8;border-block:1px solid #d5ccbe}
   .service-band .section {padding-top:clamp(2.35rem,4vw,3.8rem)}
@@ -150,6 +153,11 @@
   .appointment {margin-block:.85rem}
   .appointment .section-head {align-items:baseline}
   .appointment .section-head strong {font-size:.85rem}
+  .appointment .appointment-heading {align-items:start;gap:.65rem 1rem}
+  .appointment-heading h3 {font-size:1.7rem;overflow-wrap:anywhere}
+  .appointment-service {margin-top:.3rem;font-weight:600}
+  .appointment-status {padding:.18rem .6rem;background:#e8e2d8}
+  .appointment-details {display:flex;flex-wrap:wrap;gap:.25rem 1.25rem;font-size:.875rem;color:var(--color-walnut);overflow-wrap:anywhere}
   .admin-list {margin:1rem 0;padding:0;border-top:1px solid #b6ab9b;list-style:none}
   .admin-dialog {--dialog-inset:clamp(1rem,4vw,1.75rem);margin:auto;width:min(34rem,calc(100% - 2rem));max-height:calc(100dvh - 2rem);overflow:auto;padding:var(--dialog-inset) 0 0;border:1px solid #b6ab9b;background:var(--color-ivory);color:var(--color-charcoal)}
   .admin-dialog-wide {width:min(44rem,calc(100% - 2rem))}

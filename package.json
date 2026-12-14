@@ -10,7 +10,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "concurrently -k \"npm run dev -w @reset/api\" \"npm run dev -w @reset/web\" \"npm run worker -w @reset/api\"",
+    "dev": "concurrently -k \"npm run dev -w @reset/api\" \"npm run dev -w @reset/web\" \"npm run dev:worker -w @reset/api\"",
     "build": "npm run build -w @reset/web",
     "lint": "eslint .",
     "test": "vitest run --configLoader runner",

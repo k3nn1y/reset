@@ -165,6 +165,7 @@ export async function paymentNotice(appointment,type,reference,session) {
 }
 export async function changeBooking(req,session,kind,admin=false) {
   const appointment = await owned(req.params.id,req,session,admin)
+  if (kind==='cancel' && appointment.balancePaidAt) throw problem(409,'change_unavailable','The studio balance has already been recorded. This appointment cannot be cancelled online.')
   if (appointment.status!=='confirmed' || (!admin && +appointment.start-Date.now()<hours((await policy(session)).changeHours))) {
     throw problem(409,'change_unavailable','This appointment cannot be changed online. Late changes require studio review.')
   }
@@ -186,12 +187,14 @@ export async function changeBooking(req,session,kind,admin=false) {
   await bookingJobs(appointment,kind==='cancel'?'cancellation':'reschedule',session)
   return appointmentView(appointment)
 }
-export async function settle(reference,verified) {
+export async function settle(reference,verified,{cancelledByCustomer=false}={}) {
   return transaction(async (session)=>{
     const payment = await Payment.findOne({reference}).session(session)
     if (!payment) return null
     const appointment = await Appointment.findById(payment.appointment).session(session)
     if (!['pending','failed','abandoned'].includes(payment.status)) return appointmentView(appointment)
+    // Paystack can report an initialized checkout as abandoned before the customer pays.
+    if (payment.provider==='paystack' && verified.status==='abandoned' && !cancelledByCustomer && appointment.status==='pending_payment' && appointment.holdExpiresAt>new Date()) return appointmentView(appointment)
     const successful=verified.status==='success'
     const failed=['failed','abandoned'].includes(verified.status)
     if (!successful && (!failed || payment.status!=='pending')) return appointmentView(appointment)
