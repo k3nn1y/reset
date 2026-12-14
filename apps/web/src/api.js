@@ -13,6 +13,8 @@ export const session=defineStore('session',()=>{
   }
   return {user,token,set,restore}
 })
+const connectionMessage='Reset couldn’t reach the studio service. Please try again in a moment.'
+const retryDelays=[250,500,1000]
 export async function request(path,{method='GET',body,guest,key,publicOnly=false,signal,retried=false}={}) {
   const store=session()
   const headers={Accept:'application/json'}
@@ -20,15 +22,34 @@ export async function request(path,{method='GET',body,guest,key,publicOnly=false
   if (store.token && !publicOnly) headers.Authorization='Bearer '+store.token
   if (guest) headers['X-Guest-Token']=guest
   if (!['GET','HEAD'].includes(method)) headers['Idempotency-Key']=key || crypto.randomUUID()
-  let response
-  try { response=await fetch(root+path,{method,headers,credentials:'include',body:body===undefined?undefined:JSON.stringify(body),signal}) }
-  catch(error) { if (error.name==='AbortError') throw error; throw new Error('The studio service is unavailable. Please try again.') }
+  const payload=body===undefined?undefined:JSON.stringify(body)
+  const safeToRepeat=['GET','HEAD'].includes(method) || (method==='POST' && path==='/appointments/hold')
+  let response,result
+  for (let attempt=0;;attempt++) {
+    signal?.throwIfAborted()
+    try {
+      response=await fetch(root+path,{method,headers,credentials:'include',body:payload,signal})
+      result=await response.json().catch((error)=>{
+        signal?.throwIfAborted()
+        if (!(error instanceof SyntaxError)) throw error
+        return null
+      })
+    } catch (error) {
+      if (error.name==='AbortError' || signal?.aborted) throw error
+      response=null
+      result=null
+    }
+    const code=response?.status===503?result?.error?.code:null
+    const retry=code==='api_not_listening' || (safeToRepeat && (!response || code==='api_connection_interrupted'))
+    if (!retry || attempt===retryDelays.length) break
+    await new Promise((resolve)=>setTimeout(resolve,retryDelays[attempt]))
+  }
+  if (!response) throw new Error(connectionMessage)
   if (response.status===401 && headers.Authorization && !retried) {
     await store.restore()
     if (store.token) return request(path,{method,body,guest,key:headers['Idempotency-Key'],signal,publicOnly:false,retried:true})
   }
-  const result=await response.json().catch(()=>null)
-  if (!response.ok || result===null) throw Object.assign(new Error(result?.error?.message || 'The studio service is unavailable. Please try again.'),{code:result?.error?.code,status:response.status})
+  if (!response.ok || result===null) throw Object.assign(new Error(result?.error?.message || connectionMessage),{code:result?.error?.code,status:response.status})
   return result
 }
 export const formatDate=new Intl.DateTimeFormat('en-NG',{dateStyle:'full',timeStyle:'short',timeZone:timezone})

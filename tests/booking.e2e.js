@@ -59,10 +59,15 @@ test('booking refreshes a stale selection and preserves contact details',async({
   const first={start:new Date(Date.now()+86400_000).toISOString(),specialistId,specialistName:'Demo specialist'}
   const second={...first,start:new Date(Date.now()+90000_000).toISOString()}
   let availabilityReads=0
+  const holdKeys=[]
   await page.route('**/api/v1/**',async (route)=>{
     const path=new URL(route.request().url()).pathname.split('/api/v1/')[1]
     if(path==='availability') return route.fulfill({json:++availabilityReads===1?[first,second]:[second]})
-    if(path==='appointments/hold') return route.fulfill({status:409,json:{error:{code:'slot_unavailable',message:'That time is no longer available.'}}})
+    if(path==='appointments/hold') {
+      holdKeys.push(route.request().headers()['idempotency-key'])
+      if (holdKeys.length===1) return route.abort('connectionreset')
+      return route.fulfill({status:409,json:{error:{code:'slot_unavailable',message:'That time is no longer available.'}}})
+    }
     if(path==='services') return route.fulfill({json:[{_id:serviceId,slug:'demo',name:'Demo service',durationMinutes:30,priceKobo:400000}]})
     if(path==='specialists') return route.fulfill({json:[{_id:specialistId,services:[serviceId]}]})
     if(path==='policy') return route.fulfill({json:{horizonDays:30}})
@@ -75,6 +80,7 @@ test('booking refreshes a stale selection and preserves contact details',async({
   await page.getByLabel('Email',{exact:true}).fill('visitor@example.test')
   await page.getByRole('button',{name:'Hold this time'}).click()
   await expect(page.getByRole('alert')).toHaveText('That time is no longer available. Choose another time.')
+  expect(holdKeys).toEqual([expect.any(String),holdKeys[0]])
   await expect(page.getByRole('radio')).toHaveCount(1)
   await page.getByRole('radio').check()
   await expect(page.getByLabel('Email',{exact:true})).toHaveValue('visitor@example.test')
@@ -158,4 +164,26 @@ test('admin can filter appointments and see an empty view',async({page})=>{
   await filters.getByRole('link',{name:'Active'}).click()
   await expect(page.getByRole('heading',{name:'Demo Visitor'})).toBeVisible()
   await expect(page.getByText('Demo Haircut',{exact:true})).toBeVisible()
+})
+
+test('sign-in retries a refused connection and leaves interrupted submissions to the user',async({page})=>{
+  let attempts=0
+  await page.route('**/api/v1/auth/login',async (route)=>{
+    attempts++
+    if (attempts===1) return route.fulfill({status:503,json:{error:{code:'api_not_listening'}}})
+    if (attempts===2) return route.fulfill({status:503,json:{error:{code:'api_connection_interrupted'}}})
+    return route.fulfill({status:401,json:{error:{code:'invalid_credentials',message:'Email or password is incorrect.'}}})
+  })
+  await page.route('**/api/v1/auth/refresh',(route)=>route.fulfill({status:401,json:{error:{code:'unauthorized'}}}))
+  await page.goto('/login')
+  await page.getByLabel('Email',{exact:true}).fill('visitor@example.test')
+  await page.getByLabel('Password',{exact:true}).fill('fixture-password')
+  const submit=page.getByRole('button',{name:'Sign in',exact:true})
+  await submit.click()
+  await expect(page.getByRole('alert')).toHaveText('Reset couldn’t reach the studio service. Please try again in a moment.')
+  expect(attempts).toBe(2)
+  await expect(page.getByLabel('Email',{exact:true})).toHaveValue('visitor@example.test')
+  await submit.click()
+  await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.')
+  expect(attempts).toBe(3)
 })
