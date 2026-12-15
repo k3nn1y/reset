@@ -2,13 +2,14 @@
 import AppForm from '../components/AppForm.vue'
 import AppButton from '../components/AppButton.vue'
 defineOptions({name:'BookingPage'})
-import { computed,onMounted,onUnmounted,ref,watch } from 'vue'
+import { computed,onBeforeUnmount,onMounted,onUnmounted,ref,watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'
 import BackButton from '../components/BackButton.vue'
 import { depositRate,money } from '@reset/contracts'
 import { formatDate,formatTime,lagosDate,request,session } from '../api.js'
 const route=useRoute()
 const router=useRouter()
+const draftKey='reset-booking-draft'
 const stepHeading=ref(null)
 const store=session()
 const services=ref([]), people=ref([]), rules=ref(null)
@@ -47,21 +48,49 @@ let guest, ticker, poller, controller, holdKey, paymentKey, paymentPoll=0, dispo
 function fill(user) { if (user) contact.value={name:user.name,email:user.email} }
 watch(()=>store.user,fill,{immediate:true})
 watch(serviceId,()=>{if (!eligible.value.some((entry)=>entry._id===specialistId.value)) specialistId.value=''})
-watch([serviceId,specialistId,date],()=>loadTimes())
+let restoredChoice
+watch([serviceId,specialistId,date],()=>{
+  const previous=restoredChoice
+  restoredChoice=null
+  loadTimes(false,previous)
+})
+function saveDraft() {
+  if (appointment.value || !serviceId.value) return
+  const selected=choice.value
+  sessionStorage.setItem(draftKey,JSON.stringify({
+    serviceId:serviceId.value,specialistId:specialistId.value,date:date.value,
+    choice:selected?{start:selected.start,specialistId:selected.specialistId}:null
+  }))
+}
+function readDraft() {
+  try { return JSON.parse(sessionStorage.getItem(draftKey)) }
+  catch { return null }
+}
 watch(()=>appointment.value?._id,()=>stepHeading.value?.focus(),{flush:'post'})
 async function load() {
   await run(async ()=>{
     [services.value,people.value,rules.value]=await Promise.all([request('/services'),request('/specialists'),request('/policy')])
     serviceId.value=services.value.find((entry)=>entry.slug===route.query.service)?._id || (route.query.specialist?people.value.find((person)=>person._id===route.query.specialist)?.services.find((id)=>services.value.some((entry)=>entry._id===id)):'') || ''
     specialistId.value=eligible.value.some((entry)=>entry._id===route.query.specialist)?route.query.specialist:''
+    if (!route.query.service && !route.query.specialist && !route.query.payment) {
+      const draft=readDraft()
+      if (draft && services.value.some((entry)=>entry._id===draft.serviceId)) {
+        serviceId.value=draft.serviceId
+        specialistId.value=eligible.value.some((entry)=>entry._id===draft.specialistId)?draft.specialistId:''
+        if (draft.date>=lagosDate() && draft.date<=latest.value) {
+          date.value=draft.date
+          restoredChoice=draft.choice
+        }
+      }
+    }
     await restorePayment()
   })
 }
-async function loadTimes(preserveChoice=false) {
+async function loadTimes(preserveChoice=false,restored=null) {
   controller?.abort()
   const current=new AbortController()
   controller=current
-  const previous=preserveChoice?choice.value:null
+  const previous=restored ?? (preserveChoice?choice.value:null)
   if (!preserveChoice) {
     choice.value=null
     times.value=[]
@@ -110,6 +139,7 @@ function hold() {
     guest=appointment.value.guestToken
     const {guestToken,...safe}=appointment.value
     appointment.value=safe
+    sessionStorage.removeItem(draftKey)
     sessionStorage.setItem('reset-checkout',JSON.stringify({guest:guestToken,appointment:safe}))
   })
 }
@@ -240,7 +270,9 @@ onMounted(()=>{
   ticker=setInterval(()=>{now.value=Date.now()},1000)
   document.addEventListener('visibilitychange',refreshOnReturn)
   window.addEventListener('focus',refreshOnReturn)
+  window.addEventListener('pagehide',saveDraft)
 })
+onBeforeUnmount(saveDraft)
 onUnmounted(()=>{
   disposed=true
   clearInterval(ticker)
@@ -248,6 +280,7 @@ onUnmounted(()=>{
   controller?.abort()
   document.removeEventListener('visibilitychange',refreshOnReturn)
   window.removeEventListener('focus',refreshOnReturn)
+  window.removeEventListener('pagehide',saveDraft)
 })
 </script>
 <template>

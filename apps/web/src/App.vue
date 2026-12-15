@@ -1,5 +1,4 @@
 <script setup>
-import AppButton from './components/AppButton.vue'
 import { ref,watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { studioLocation } from '@reset/contracts'
@@ -19,13 +18,13 @@ watch(()=>route.path,()=>{open.value=false})
       <button class="menu-toggle" type="button" aria-controls="site-nav" :aria-expanded="open" @click="open=!open">{{open?'Close':'Menu'}}</button>
       <nav id="site-nav" aria-label="Main navigation" :class="{open}">
         <RouterLink to="/services">Services</RouterLink>
+        <RouterLink to="/booking">Bookings</RouterLink>
         <RouterLink to="/studio">Studio</RouterLink>
         <RouterLink to="/specialists">Specialists</RouterLink>
         <RouterLink to="/contact">Contact</RouterLink>
         <RouterLink :to="store.user?.role==='admin'?'/admin':store.user?'/account':'/login'">{{store.user?.role==='admin'?'Admin':store.user?'Account':'Sign in'}}</RouterLink>
       </nav>
       <Notifications compact />
-      <AppButton small to="/booking" class="header-book">Book a visit <span aria-hidden="true">↗</span></AppButton>
     </div>
   </header>
   <main id="main" tabindex="-1"><RouterView v-slot="{Component,route:current}"><component :is="Component" :key="current.name+'-'+(current.params.slug||current.params.id||'')" /></RouterView></main>

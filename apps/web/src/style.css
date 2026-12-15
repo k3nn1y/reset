@@ -121,6 +121,15 @@
   .fields .check {display:flex;align-items:center;gap:.6rem}
   .fields input:not([type="radio"],[type="checkbox"]),.fields select,.fields textarea, label > select {background:#fffdf8;border:1px solid #a09686;border-radius:0;min-height:2.75rem;padding:.5rem .65rem;max-width:100%;width:100%}
   .fields textarea {min-height:6rem}
+  .password-field {display:grid;gap:.26rem}
+  .password-field-control {position:relative}
+  .fields .password-field-control > input {padding-inline-end:3rem}
+  .password-toggle {position:absolute;inset-block:0;inset-inline-end:0;width:2.75rem;display:grid;place-items:center;color:var(--color-walnut);cursor:pointer}
+  .password-toggle:focus-visible {outline-offset:-4px}
+  .password-eye {position:relative;display:grid;place-items:center;width:1.25rem;height:1.25rem}
+  .password-eye > span {width:.9rem;height:.9rem;border:1.5px solid currentColor;border-radius:75% 15%;transform:rotate(45deg);display:grid;place-items:center}
+  .password-eye > span::after {content:"";width:.35rem;height:.35rem;border-radius:50%;background:currentColor}
+  .password-eye-hidden::after {content:"";position:absolute;width:1.3rem;height:1.5px;background:currentColor;box-shadow:0 -1px #fffdf8;transform:rotate(45deg)}
   .fields fieldset {min-width:0;padding:.4rem 0}
   .fields legend {font-size:.94rem;font-weight:640;padding-bottom:.45rem}
   .compact {max-width:38rem;margin-block:1rem}
@@ -150,6 +159,23 @@
   .notification-list li {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.3rem 0;border-bottom:1px solid #c7bfb1}
   .notification-list li button {flex:none}
   .notification-list time {display:block;font-size:.8rem;margin-bottom:.3rem}
+  .account-page {max-width:70rem}
+  .account-header {display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:clamp(1.5rem,4vw,2.5rem)}
+  .account-header h1 {font-size:clamp(2.75rem,6vw,4.6rem)}
+  .account-visits {display:grid;gap:1.65rem}
+  .account-appointments {display:grid;gap:.75rem}
+  .account-appointments h2 {font-size:clamp(1.55rem,3vw,2.15rem)}
+  .account-appointments .appointment {margin:0}
+  .account-empty {max-width:none;color:var(--color-walnut)}
+  .account-profile-button {display:grid;place-items:center;width:2.85rem;height:2.85rem;border:1px solid #a99e8f;border-radius:50%;color:var(--color-walnut);cursor:pointer}
+  .account-profile-button:hover {background:#e8e2d8}
+  .account-profile-icon {display:grid;justify-items:center;align-content:center;gap:.16rem}
+  .account-profile-icon::before,.account-profile-icon::after {content:"";border:1.5px solid currentColor}
+  .account-profile-icon::before {width:.46rem;height:.46rem;border-radius:50%}
+  .account-profile-icon::after {width:1rem;height:.52rem;border-radius:.6rem .6rem .12rem .12rem}
+  .account-profile-form {margin-block:1rem}
+  .account-email {overflow-wrap:anywhere}
+  .account-email p + p {font-size:.85rem;color:var(--color-walnut)}
   .appointment {margin-block:.85rem}
   .appointment .section-head {align-items:baseline}
   .appointment .section-head strong {font-size:.85rem}
@@ -173,7 +199,6 @@
 @media (max-width:760px) {
   .header-inner {flex-wrap:wrap;padding-block:.65rem}
   .menu-toggle {display:inline-flex;align-items:center;min-height:2.75rem;text-decoration:underline;margin-left:auto}
-  .header-book {font-size:.8rem;gap:.4rem}
   .notification-menu {margin-left:0;position:static}
   .header-inner {position:relative}
   .notification-panel {top:100%;right:0}

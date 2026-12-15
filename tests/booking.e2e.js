@@ -58,11 +58,10 @@ test('booking refreshes a stale selection and preserves contact details',async({
   const specialistId='000000000000000000000002'
   const first={start:new Date(Date.now()+86400_000).toISOString(),specialistId,specialistName:'Demo specialist'}
   const second={...first,start:new Date(Date.now()+90000_000).toISOString()}
-  let availabilityReads=0
   const holdKeys=[]
   await page.route('**/api/v1/**',async (route)=>{
     const path=new URL(route.request().url()).pathname.split('/api/v1/')[1]
-    if(path==='availability') return route.fulfill({json:++availabilityReads===1?[first,second]:[second]})
+    if(path==='availability') return route.fulfill({json:holdKeys.length?[second]:[first,second]})
     if(path==='appointments/hold') {
       holdKeys.push(route.request().headers()['idempotency-key'])
       if (holdKeys.length===1) return route.abort('connectionreset')
@@ -76,6 +75,11 @@ test('booking refreshes a stale selection and preserves contact details',async({
   await page.goto('/booking?service=demo')
   await expect(page.getByRole('radio')).toHaveCount(2)
   await page.getByRole('radio').first().check()
+  const navigation=page.getByRole('navigation',{name:'Main navigation'})
+  await navigation.getByRole('link',{name:'Studio'}).click()
+  await expect(page.getByRole('heading',{name:'The studio'})).toBeVisible()
+  await navigation.getByRole('link',{name:'Bookings'}).click()
+  await expect(page.getByRole('radio').first()).toBeChecked()
   await page.getByLabel('Name',{exact:true}).fill('Demo Visitor')
   await page.getByLabel('Email',{exact:true}).fill('visitor@example.test')
   await page.getByRole('button',{name:'Hold this time'}).click()
@@ -257,7 +261,10 @@ test('sign-in and sign-up share a centered form and sign-up submits',async({page
   await page.getByLabel('Email',{exact:true}).fill('visitor@example.test')
   await page.getByLabel('Password',{exact:true}).fill('fixture-password')
   await page.getByRole('button',{name:'Create account',exact:true}).click()
-  await expect(page.getByRole('status')).toContainText('Account created.')
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(page.getByRole('status')).toHaveText('Account created. Sign in with your new password.')
+  await expect(page.getByLabel('Email',{exact:true})).toHaveValue('visitor@example.test')
+  await expect(page.getByLabel('Password',{exact:true})).toHaveValue('')
 })
 
 test('a guest can keep or cancel an appointment from the confirmation modal',async({page})=>{
@@ -303,4 +310,42 @@ test('a guest can keep or cancel an appointment from the confirmation modal',asy
   await page.goBack()
   await expect(page.getByRole('heading',{name:'Appointment cancelled'})).toBeVisible()
   await expect(page.getByRole('link',{name:'Manage this appointment'})).toHaveCount(0)
+})
+
+test('password visibility toggles on sign-in, sign-up, and password reset',async({page})=>{
+  await page.route('**/api/v1/auth/refresh',(route)=>route.fulfill({status:401,json:{error:{code:'unauthorized'}}}))
+  for (const path of ['/login','/signup','/reset-password#fixture-reset-token']) {
+    await page.goto(path)
+    const field=page.getByLabel('Password',{exact:true})
+    await expect(field).toHaveAttribute('type','password')
+    await field.fill('fixture-password')
+    const show=page.getByRole('button',{name:'Show password'})
+    await show.focus()
+    await page.keyboard.press('Enter')
+    await expect(field).toHaveAttribute('type','text')
+    await expect(field).toHaveValue('fixture-password')
+    await page.getByRole('button',{name:'Hide password'}).click()
+    await expect(field).toHaveAttribute('type','password')
+    await expect(field).toHaveValue('fixture-password')
+  }
+})
+
+test('a reset link works after reload and asks for a new link after use',async({page})=>{
+  const token='fixture-reset-token'.repeat(2)
+  await page.route('**/api/v1/auth/refresh',(route)=>route.fulfill({status:401,json:{error:{code:'unauthorized'}}}))
+  await page.route('**/api/v1/auth/reset-password',(route)=>{
+    expect(route.request().postDataJSON()).toEqual({token,password:'fixture-new-password'})
+    return route.fulfill({json:{accepted:true}})
+  })
+  await page.goto('/reset-password')
+  await expect(page.getByRole('link',{name:'Request a new reset link'})).toBeVisible()
+  await expect(page.getByLabel('Password',{exact:true})).toHaveCount(0)
+  await page.goto('/reset-password#'+token)
+  await expect(page).toHaveURL(/\/reset-password$/)
+  await page.reload()
+  await page.getByLabel('Password',{exact:true}).fill('fixture-new-password')
+  await page.getByRole('button',{name:'Reset password',exact:true}).click()
+  await expect(page.getByText('Password updated. You can sign in.')).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('link',{name:'Request a new reset link'})).toBeVisible()
 })
