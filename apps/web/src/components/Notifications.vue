@@ -2,7 +2,7 @@
 defineOptions({name:'NotificationCenter'})
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { formatDate, request, session } from './api.js'
+import { formatDate, request, session } from '../api.js'
 
 const props=defineProps({compact:Boolean})
 const account=session()

@@ -1,16 +1,20 @@
 <script setup>
+import AppForm from '../components/AppForm.vue'
+import AppButton from '../components/AppButton.vue'
 defineOptions({name:'BookingPage'})
 import { computed,onMounted,onUnmounted,ref,watch } from 'vue'
-import { useRoute } from 'vue-router'
-import BackButton from './BackButton.vue'
+import { useRoute,useRouter } from 'vue-router'
+import BackButton from '../components/BackButton.vue'
 import { depositRate,money } from '@reset/contracts'
-import { formatDate,formatTime,lagosDate,request,session } from './api.js'
+import { formatDate,formatTime,lagosDate,request,session } from '../api.js'
 const route=useRoute()
+const router=useRouter()
 const stepHeading=ref(null)
 const store=session()
 const services=ref([]), people=ref([]), rules=ref(null)
 const serviceId=ref(''), specialistId=ref(''), date=ref(lagosDate()), choice=ref(null)
 const times=ref([]), contact=ref({name:'',email:''}), appointment=ref(null), checkout=ref(null)
+const savedConfirmationUnavailable=ref(false)
 const paymentStatus=ref(null), checkingPayment=ref(false), releaseNotice=ref(''), statusUnavailable=ref(false)
 const busy=ref(false), looking=ref(false), error=ref(''), slotError=ref(''), now=ref(Date.now()), fetched=ref(false)
 const service=computed(()=>services.value.find((entry)=>entry._id===serviceId.value))
@@ -20,11 +24,11 @@ const countdown=computed(()=>Math.floor(remaining.value/60)+':'+String(remaining
 const locked=computed(()=>appointment.value?.status==='pending_payment' && remaining.value>0)
 const paymentView=computed(()=>{
   if (paymentStatus.value==='refunded') return {title:'Deposit refunded',message:'Your deposit was refunded. You can book a new visit.'}
-  if (paymentStatus.value==='refund_pending') return {title:'Refund in progress',message:'Reset is tracking the refund for this deposit.'}
+  if (paymentStatus.value==='refund_pending') return {title:'Refund in progress',message:'Track your refund here. You can book another visit while the refund is processed.'}
   if (appointment.value.status==='confirmed') return {title:'Your booking is confirmed',message:'Your deposit was received. The remaining balance is due at the studio.'}
   if (appointment.value.status==='payment_review') return {title:'Payment under review',message:'The studio will check your payment before confirming a booking.'}
   if (paymentStatus.value==='failed') return {title:'Deposit declined',message:'The payment failed and your time was released. Choose a time to try again.'}
-  if (appointment.value.status==='cancelled') return {title:'Time released',message:'If Paystack is still open, close that tab.'}
+  if (appointment.value.status==='cancelled') return paymentStatus.value==='paid' ? {title:'Appointment cancelled',message:'You can choose another time whenever you are ready.'} : {title:'Time released',message:'If Paystack is still open, close that tab.'}
   if (!locked.value) return {title:'Time hold expired',message:'Your time was released. Choose another time to book.'}
   if (checkout.value?.mode==='paystack') return {title:'Waiting for your deposit',message:'Finish your payment in the Paystack tab, then return here. Reset checks for confirmation automatically.'}
   return {title:'Your time is held',message:'Pay the deposit before the timer ends to confirm your booking.'}
@@ -50,7 +54,7 @@ async function load() {
     [services.value,people.value,rules.value]=await Promise.all([request('/services'),request('/specialists'),request('/policy')])
     serviceId.value=services.value.find((entry)=>entry.slug===route.query.service)?._id || (route.query.specialist?people.value.find((person)=>person._id===route.query.specialist)?.services.find((id)=>services.value.some((entry)=>entry._id===id)):'') || ''
     specialistId.value=eligible.value.some((entry)=>entry._id===route.query.specialist)?route.query.specialist:''
-    restorePayment()
+    await restorePayment()
   })
 }
 async function loadTimes(preserveChoice=false) {
@@ -191,7 +195,7 @@ function startPoll() {
   }
   poll()
 }
-function restorePayment() {
+async function restorePayment() {
   let saved
   try { saved=JSON.parse(sessionStorage.getItem('reset-checkout')) } catch { return }
   if (!saved?.appointment && !route.query.payment) return
@@ -200,9 +204,17 @@ function restorePayment() {
     return
   }
   guest=saved.guest
-  appointment.value=saved.appointment
+  const previous=saved.appointment
+  if (previous.status==='confirmed') {
+    savedConfirmationUnavailable.value=true
+    const current=await request('/appointments/'+previous._id,{guest})
+    if (disposed) return
+    appointment.value=current
+    savedConfirmationUnavailable.value=false
+  } else appointment.value=previous
   checkout.value=saved.checkout
-  paymentStatus.value=saved.status ?? null
+  paymentStatus.value=saved.status ?? (previous.status==='confirmed'?'paid':null)
+  saveCheckout()
   if (checkout.value?.mode==='paystack' && (route.query.payment || shouldRefreshPayment.value)) startPoll()
 }
 function restart() {
@@ -246,10 +258,10 @@ onUnmounted(()=>{
     <p v-if="error" role="alert" class="error">{{error}}</p>
     <p v-if="releaseNotice" role="status">{{releaseNotice}}</p>
     <p v-if="!rules && busy" role="status">Loading booking options…</p>
-    <button v-if="!rules && !busy" class="button" @click="load">Retry</button>
+    <AppButton v-if="!busy && (!rules || (error && !appointment && savedConfirmationUnavailable))" @click="load">Retry</AppButton>
     <div v-if="rules" class="booking-grid">
       <div class="panel">
-        <form v-if="!appointment" class="fields" @submit.prevent="hold">
+        <AppForm v-if="!appointment && !savedConfirmationUnavailable" @submit.prevent="hold">
           <p class="booking-step-label">Step 1 of 2 · Appointment</p>
           <h2 ref="stepHeading" tabindex="-1">Choose your appointment</h2>
           <label>Service<select v-model="serviceId" required><option disabled value="">Select a service</option><option v-for="item in services" :key="item._id" :value="item._id">{{item.name}} · {{item.durationMinutes}} min</option></select></label>
@@ -266,10 +278,10 @@ onUnmounted(()=>{
             <p v-if="!store.user">Continue as a guest or <RouterLink class="text-link" :to="{path:'/login',query:{next:'/booking'}}">sign in</RouterLink>.</p>
             <label>Name<input v-model.trim="contact.name" minlength="2" maxlength="100" autocomplete="name" required @input="holdKey=null"></label>
             <label>Email<input v-model.trim="contact.email" maxlength="254" type="email" autocomplete="email" :readonly="!!store.user" required @input="holdKey=null"></label>
-            <button class="button" :disabled="busy || looking || !!slotError">{{busy?'Holding your time…':'Hold this time'}}</button>
+            <AppButton :disabled="busy || looking || !!slotError" type="submit">{{busy?'Holding your time…':'Hold this time'}}</AppButton>
           </template>
-        </form>
-        <template v-else>
+        </AppForm>
+        <template v-else-if="appointment">
           <div class="booking-step">
             <p class="booking-step-label">{{locked?'Step 2 of 2 · Deposit':'Booking status'}}</p>
             <h2 ref="stepHeading" tabindex="-1">{{paymentView.title}}</h2>
@@ -278,17 +290,20 @@ onUnmounted(()=>{
             <template v-if="locked">
               <p>Deposit <strong>{{money(deposit)}}</strong> · Time left <strong>{{countdown}}</strong></p>
               <div class="actions">
-                <button v-if="checkout?.mode==='mock'" class="button" :disabled="busy" @click="simulate">{{busy?'Confirming…':'Simulate deposit payment'}}</button>
-                <a v-else-if="checkout?.checkoutUrl && !busy" class="button" :href="checkout.checkoutUrl" target="_blank" rel="noopener noreferrer">Open Paystack</a>
-                <button v-else-if="!checkout" class="button" :disabled="busy" @click="begin">{{busy?'Preparing payment…':rules.paymentMode==='paystack'?'Pay deposit on Paystack':'Continue to demo deposit'}}</button>
+                <AppButton v-if="checkout?.mode==='mock'" :disabled="busy" @click="simulate">{{busy?'Confirming…':'Simulate deposit payment'}}</AppButton>
+                <AppButton v-else-if="checkout?.checkoutUrl && !busy" :href="checkout.checkoutUrl" target="_blank" rel="noopener noreferrer">Open Paystack</AppButton>
+                <AppButton v-else-if="!checkout" :disabled="busy" @click="begin">{{busy?'Preparing payment…':rules.paymentMode==='paystack'?'Pay deposit on Paystack':'Continue to demo deposit'}}</AppButton>
                 <button type="button" class="text-link" :disabled="busy" @click="release">Release this time</button>
               </div>
               <p v-if="!checkout && rules.paymentMode==='paystack'" class="text-sm">Paystack opens in a new tab.</p>
             </template>
+            <div v-else-if="paymentStatus==='refund_pending'" class="actions">
+              <AppButton :href="router.resolve({path:'/booking'}).href" target="_blank" rel="noopener noreferrer">Book another visit (new tab)</AppButton>
+            </div>
             <div v-else-if="canRebook" class="actions">
-              <RouterLink v-if="appointment.status==='confirmed' && store.user" class="button" to="/account">View your appointments</RouterLink>
-              <RouterLink v-else-if="appointment.status==='confirmed' && guest" class="button" :to="{path:'/manage/'+appointment._id,hash:'#'+guest}">Manage this appointment</RouterLink>
-              <button :class="appointment.status==='confirmed'?'text-link':'button'" @click="restart">{{appointment.status==='confirmed'?'Book another visit':'Choose a time'}}</button>
+              <AppButton v-if="appointment.status==='confirmed' && store.user" to="/account">View your appointments</AppButton>
+              <AppButton v-else-if="appointment.status==='confirmed' && guest" :to="{path:'/manage/'+appointment._id,hash:'#'+guest}">Manage this appointment</AppButton>
+              <AppButton :variant="appointment.status==='confirmed'?'text':'primary'" @click="restart">{{appointment.status==='confirmed'?'Book another visit':'Choose a time'}}</AppButton>
             </div>
             <p v-if="statusUnavailable" role="alert">Reset couldn’t check with Paystack. If you’ve already paid, check again before starting another booking.</p>
             <p v-else-if="canCheckPayment && !locked && ['pending_payment','expired','cancelled'].includes(appointment.status)">Already paid? Check this payment before booking again.</p>

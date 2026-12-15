@@ -1,12 +1,15 @@
 <script setup>
+import AppForm from '../components/AppForm.vue'
+import AppButton from '../components/AppButton.vue'
 defineOptions({name:'AccountPage'})
 import { computed,onMounted,ref,watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'
-import { readFragment,request,session } from './api.js'
-import AppointmentCard from './AppointmentCard.vue'
-import BackButton from './BackButton.vue'
+import { readFragment,request,session } from '../api.js'
+import AppointmentCard from '../components/AppointmentCard.vue'
+import BackButton from '../components/BackButton.vue'
 const route=useRoute(),router=useRouter(),store=session()
 const type=String(route.name)
+const centeredForm=['Sign in','Create account'].includes(type)
 const fields=ref({name:'',email:'',password:''}), busy=ref(false), error=ref(''), message=ref('')
 const list=ref([]), single=ref(null), rules=ref(null), page=ref(1), total=ref(0)
 const fragment=['Verify email','Reset password','Manage appointment'].includes(type)?readFragment():''
@@ -78,7 +81,7 @@ watch(()=>route.query.appointment,()=>{if(type==='Your account'){if(page.value==
 onMounted(()=>{if(type==='Manage appointment') manage()})
 </script>
 <template>
-  <section class="wrap section interior" :class="{'sign-in-page':type==='Sign in'}">
+  <section class="wrap section interior" :class="{'auth-page':centeredForm}">
     <BackButton v-if="type==='Manage appointment'" :fallback="store.user?'/account':'/booking'" />
     <h1>{{type}}</h1>
     <p v-if="error" class="error" role="alert">{{error}}</p>
@@ -86,7 +89,7 @@ onMounted(()=>{if(type==='Manage appointment') manage()})
     <template v-if="type==='Your account'">
       <template v-if="store.user">
         <div class="section-head"><p>{{store.user.email}} · {{store.user.verified?'Verified':'Verification needed'}}</p><button class="text-link" :disabled="busy" @click="signout">Sign out</button></div>
-        <form class="fields panel compact" @submit.prevent="profile"><h2>Profile</h2><label>Name<input v-model.trim="fields.name" required minlength="2" maxlength="100" autocomplete="name"></label><div class="actions"><button class="button small" :disabled="busy">Save profile</button><button v-if="!store.user.verified" type="button" class="text-link" :disabled="busy" @click="verification">Resend verification link</button></div></form>
+        <AppForm class="panel compact" @submit.prevent="profile"><h2>Profile</h2><label>Name<input v-model.trim="fields.name" required minlength="2" maxlength="100" autocomplete="name"></label><div class="actions"><AppButton small :disabled="busy" type="submit">Save profile</AppButton><button v-if="!store.user.verified" type="button" class="text-link" :disabled="busy" @click="verification">Resend verification link</button></div></AppForm>
         <p v-if="busy" role="status">Loading account information…</p>
         <RouterLink v-if="route.query.appointment" class="text-link" to="/account">View all appointments</RouterLink>
         <h2>Upcoming appointments</h2>
@@ -102,19 +105,19 @@ onMounted(()=>{if(type==='Manage appointment') manage()})
       <p v-if="busy" role="status">Loading appointment…</p>
       <template v-if="single">
         <AppointmentCard :item="single" :guest="token" :rules="rules" @updated="single=$event"/>
-        <button v-if="store.user?.verified && store.user.email===single.contact.email && !single.customer" class="button small" :disabled="busy" @click="attach">Add to my account</button>
+        <AppButton small v-if="store.user?.verified && store.user.email===single.contact.email && !single.customer" :disabled="busy" @click="attach">Add to my account</AppButton>
         <p v-else-if="!single.customer">To add this booking to an account, sign in with the same verified email, then reopen this link.</p>
       </template>
       <button v-else-if="token && error" class="text-link" @click="manage">Retry appointment</button>
     </template>
-    <form v-else class="fields panel compact" @submit.prevent="submit">
+    <AppForm v-else class="panel compact" :centered="centeredForm" @submit.prevent="submit">
       <p v-if="type==='Create account'">Use fictional details when trying the demo. Passwords need at least 12 characters.</p>
       <label v-if="type==='Create account'">Name<input v-model.trim="fields.name" autocomplete="name" minlength="2" maxlength="100" required></label>
       <label v-if="['Sign in','Create account','Forgot password'].includes(type)">Email<input v-model.trim="fields.email" type="email" autocomplete="email" maxlength="254" required></label>
       <label v-if="['Sign in','Create account','Reset password'].includes(type)">Password<input v-model="fields.password" type="password" :autocomplete="type==='Sign in'?'current-password':'new-password'" minlength="12" maxlength="72" required></label>
-      <button class="button" :disabled="busy">{{busy?'Please wait…':type==='Forgot password'?'Send reset link':type}}</button>
+      <AppButton :disabled="busy" type="submit">{{busy?'Please wait…':type==='Forgot password'?'Send reset link':type}}</AppButton>
       <p v-if="type==='Sign in'"><RouterLink class="text-link" to="/signup">Create account</RouterLink> · <RouterLink class="text-link" to="/forgot-password">Forgot password</RouterLink></p>
       <p v-else-if="message || ['Create account','Forgot password'].includes(type)"><RouterLink class="text-link" to="/login">Go to sign in</RouterLink></p>
-    </form>
+    </AppForm>
   </section>
 </template>

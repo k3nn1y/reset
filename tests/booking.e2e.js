@@ -92,9 +92,10 @@ for (const providerStatus of ['release','abandoned','failed','paid']) test('sepa
   let latePaymentStatus=null
   const appointment={_id:id,contact:{name:'Demo Visitor',email:'visitor@example.test'},status:'pending_payment',start:new Date(Date.now()+86400_000).toISOString(),holdExpiresAt:new Date(Date.now()+900_000).toISOString(),snapshot:{name:'Demo service',priceKobo:400000,depositKobo:100000}}
   await context.route(hosted,(route)=>route.fulfill({body:'Hosted test checkout'}))
-  await page.route('**/api/v1/**',async (route)=>{
+  await context.route('**/api/v1/**',async (route)=>{
     const path=new URL(route.request().url()).pathname.split('/api/v1/')[1]
     if(path==='availability') return route.fulfill({json:[{start:appointment.start,specialistId:id,specialistName:'Demo specialist'}]})
+    if(path==='appointments/'+id && providerStatus==='paid') return route.fulfill({json:{...appointment,status:'confirmed'}})
     if(path==='appointments/hold') return route.fulfill({json:{...appointment,guestToken:'fixture-token'}})
     if(path.endsWith('/release')) return route.fulfill({json:{...appointment,status:'cancelled'}})
     if(path.endsWith('/payment')) return route.fulfill({json:{mode:'paystack',reference:'fixture-ref',checkoutUrl:hosted}})
@@ -129,7 +130,14 @@ for (const providerStatus of ['release','abandoned','failed','paid']) test('sepa
     await page.evaluate(()=>globalThis.dispatchEvent(new Event('focus')))
     await expect(page.getByRole('heading',{name:'Refund in progress'})).toBeVisible()
     await expect(page.getByRole('button',{name:'Check payment status'})).toHaveCount(0)
+    const bookingTabPromise=context.waitForEvent('page')
+    await page.getByRole('link',{name:'Book another visit (new tab)'}).click()
+    const bookingTab=await bookingTabPromise
+    await expect(bookingTab.getByRole('heading',{name:'Choose your appointment'})).toBeVisible()
+    await expect(page.getByRole('heading',{name:'Refund in progress'})).toBeVisible()
     latePaymentStatus='refunded'
+    await bookingTab.close()
+    await page.bringToFront()
     await page.evaluate(()=>globalThis.dispatchEvent(new Event('focus')))
     await expect(page.getByRole('heading',{name:'Deposit refunded'})).toBeVisible()
   }
@@ -186,4 +194,113 @@ test('sign-in retries a refused connection and leaves interrupted submissions to
   await submit.click()
   await expect(page.getByRole('alert')).toHaveText('Email or password is incorrect.')
   expect(attempts).toBe(3)
+})
+test('admin confirms a test deposit refund in the shared modal',async({page})=>{
+  let refundRequests=0
+  const item={
+    _id:'000000000000000000000001',start:new Date(Date.now()+86400_000).toISOString(),status:'cancelled',paymentStatus:'paid',
+    snapshot:{name:'Demo Haircut',durationMinutes:30,priceKobo:400000,depositKobo:100000},
+    contact:{name:'Demo Visitor',email:'visitor@example.test'}
+  }
+  await page.route('**/api/v1/**',async (route)=>{
+    const url=new URL(route.request().url())
+    if(url.pathname.endsWith('/auth/refresh')) return route.fulfill({json:{user:{id:'demo-admin',role:'admin',name:'Demo Admin'},accessToken:'fixture'}})
+    if(url.pathname.endsWith('/refund')) {
+      refundRequests++
+      item.paymentStatus='refund_pending'
+      return route.fulfill({status:202,json:item})
+    }
+    if(url.pathname.endsWith('/admin/appointments')) return route.fulfill({json:{items:[item],total:1,page:1,limit:25}})
+    return route.fulfill({json:{items:[],writable:true}})
+  })
+  await page.goto('/admin/appointments?status=cancelled')
+  const trigger=page.getByRole('button',{name:'Refund test deposit'})
+  const dialog=page.getByRole('dialog',{name:'Refund the test deposit?'})
+  await trigger.click()
+  await expect(dialog.getByRole('button',{name:'No',exact:true})).toBeFocused()
+  await dialog.getByRole('button',{name:'No',exact:true}).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeVisible()
+  expect(refundRequests).toBe(0)
+  await trigger.click()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeVisible()
+  await trigger.click()
+  await dialog.getByRole('button',{name:'Yes',exact:true}).click()
+  await expect(page.getByText('Deposit refund pending')).toBeVisible()
+  await expect(trigger).toHaveCount(0)
+  expect(refundRequests).toBe(1)
+  item.paymentStatus='refunded'
+  await page.reload()
+  await expect(page.getByText('Deposit refunded')).toBeVisible()
+})
+
+test('sign-in and sign-up share a centered form and sign-up submits',async({page})=>{
+  await page.setViewportSize({width:1200,height:850})
+  await page.route('**/api/v1/auth/refresh',(route)=>route.fulfill({status:401,json:{error:{code:'unauthorized'}}}))
+  await page.route('**/api/v1/auth/register',(route)=>route.fulfill({status:201,json:{}}))
+  async function expectCentered() {
+    const bounds=await page.locator('main form').boundingBox()
+    expect(bounds).not.toBeNull()
+    expect(Math.abs(bounds.x+bounds.width/2-page.viewportSize().width/2)).toBeLessThan(2)
+    expect(bounds.width).toBeLessThanOrEqual(480)
+  }
+  await page.goto('/login')
+  await expectCentered()
+  await page.getByRole('link',{name:'Create account'}).click()
+  await expect(page.getByRole('heading',{name:'Create account'})).toBeVisible()
+  await expectCentered()
+  await page.setViewportSize({width:390,height:844})
+  await expectCentered()
+  await page.getByLabel('Name',{exact:true}).fill('Demo Visitor')
+  await page.getByLabel('Email',{exact:true}).fill('visitor@example.test')
+  await page.getByLabel('Password',{exact:true}).fill('fixture-password')
+  await page.getByRole('button',{name:'Create account',exact:true}).click()
+  await expect(page.getByRole('status')).toContainText('Account created.')
+})
+
+test('a guest can keep or cancel an appointment from the confirmation modal',async({page})=>{
+  let cancellations=0
+  const id='000000000000000000000001'
+  const appointment={
+    _id:id,start:new Date(Date.now()+3*86400_000).toISOString(),status:'confirmed',
+    snapshot:{name:'Demo Haircut',durationMinutes:30,priceKobo:400000,depositKobo:100000},
+    contact:{name:'Demo Visitor',email:'visitor@example.test'}
+  }
+  await page.route('**/api/v1/**',async (route)=>{
+    const url=new URL(route.request().url())
+    if (url.pathname.endsWith('/cancel')) {
+      expect(route.request().headers()['x-guest-token']).toBe('fixture-token')
+      cancellations++
+      appointment.status='cancelled'
+      return route.fulfill({json:{...appointment,status:'cancelled'}})
+    }
+    if (url.pathname.endsWith('/appointments/'+id)) return route.fulfill({json:appointment})
+    if (url.pathname.endsWith('/services') || url.pathname.endsWith('/specialists')) return route.fulfill({json:[]})
+    if (url.pathname.endsWith('/policy')) return route.fulfill({json:{changeHours:24}})
+    return route.fulfill({status:401,json:{error:{code:'unauthorized'}}})
+  })
+  await page.goto('/booking')
+  await page.evaluate((saved)=>{
+    globalThis.sessionStorage.setItem('reset-checkout',JSON.stringify(saved))
+  },{appointment,guest:'fixture-token',status:'paid'})
+  await page.reload()
+  await page.getByRole('link',{name:'Manage this appointment'}).click()
+  const trigger=page.getByRole('button',{name:'Cancel appointment',exact:true})
+  const dialog=page.getByRole('dialog',{name:'Cancel this appointment?'})
+  await trigger.click()
+  await expect(dialog.getByRole('button',{name:'Keep appointment'})).toBeFocused()
+  await dialog.getByRole('button',{name:'Keep appointment'}).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  expect(cancellations).toBe(0)
+  await trigger.click()
+  await dialog.getByRole('button',{name:'Confirm cancellation'}).click()
+  await expect(page.getByText('Cancelled',{exact:true})).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  expect(cancellations).toBe(1)
+  await page.goBack()
+  await expect(page.getByRole('heading',{name:'Appointment cancelled'})).toBeVisible()
+  await expect(page.getByRole('link',{name:'Manage this appointment'})).toHaveCount(0)
 })

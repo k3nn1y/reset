@@ -1,9 +1,11 @@
 <script setup>
+import AppForm from '../components/AppForm.vue'
+import AppButton from '../components/AppButton.vue'
 defineOptions({name:'PublicPage'})
 import { computed,onMounted,ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { catalogue,money,slug,studioLocation } from '@reset/contracts'
-import { request } from './api.js'
+import { request } from '../api.js'
 const route=useRoute()
 const groups=ref(catalogue.map(([name])=>({name,slug:slug(name),_id:slug(name)})))
 const services=ref(catalogue.flatMap(([group,entries])=>entries.map(([name,durationMinutes,price])=>({name,slug:slug(name),durationMinutes,priceKobo:price*100,category:slug(group)}))))
@@ -73,7 +75,7 @@ onMounted(load)
         <p class="eyebrow">Abuja</p>
         <h1>Care,<br><em>considered.</em></h1>
         <p class="lede">A grooming and wellness studio for a good cut, a quiet treatment, or an hour to yourself.</p>
-        <div class="actions"><RouterLink class="button" to="/booking">Book a visit <span aria-hidden="true">↗</span></RouterLink><RouterLink class="text-link" to="/services">Explore services</RouterLink></div>
+        <div class="actions"><AppButton to="/booking">Book a visit <span aria-hidden="true">↗</span></AppButton><RouterLink class="text-link" to="/services">Explore services</RouterLink></div>
       </div>
       <figure class="hero-photo"><img :src="photo" alt="Olive salon chairs and arched mirrors in a sunlit, walnut-lined studio" fetchpriority="high"></figure>
     </section>
@@ -100,7 +102,7 @@ onMounted(load)
         </div><p>{{person.bio}}</p></article></div>
       <p v-if="loading" role="status">Loading specialists…</p><p v-if="error" class="notice" role="status">{{error}} <button class="text-link" @click="load">Retry</button></p>
     </section>
-    <section class="booking-band"><div class="wrap section section-head"><h2>Make time for care.</h2><RouterLink class="button" to="/booking">Book a visit ↗</RouterLink></div></section>
+    <section class="booking-band"><div class="wrap section section-head"><h2>Make time for care.</h2><AppButton to="/booking">Book a visit ↗</AppButton></div></section>
   </template>
   <section v-else-if="route.name==='Contact'" class="wrap section contact-page">
     <header class="contact-intro">
@@ -118,23 +120,23 @@ onMounted(load)
           <div><dt>Email</dt><dd>delivered@resend.dev <span class="contact-note">(delivery simulator)</span></dd></div>
         </dl>
         <p class="contact-note">Illustrative contact details for this portfolio demo.</p>
-        <form class="fields contact-form" @submit.prevent="submitContact">
+        <AppForm class="contact-form" @submit.prevent="submitContact">
           <h2>Try the contact form</h2>
           <p>Use an email ending in .test and a fictional message.</p>
           <label>Email<input v-model.trim="contactFields.email" type="email" maxlength="254" autocomplete="off" placeholder="you@example.test" required :disabled="contactPending" :aria-invalid="!!contactEmailError" :aria-describedby="contactEmailError ? 'contact-email-error' : undefined" @blur="checkContactEmail($event.currentTarget)" @input="editContactEmail"></label>
           <p v-if="contactEmailError" id="contact-email-error" class="error" role="alert">{{contactEmailError}}</p>
           <label>Message<textarea v-model.trim="contactFields.message" maxlength="1000" required :disabled="contactPending" @input="contactKey=null"></textarea></label>
-          <button type="submit" class="button small" :disabled="contactPending">{{contactPending?'Submitting…':'Submit demo message'}}</button>
+          <AppButton small type="submit" :disabled="contactPending">{{contactPending?'Submitting…':'Submit demo message'}}</AppButton>
           <p v-if="contactResult" role="status">{{contactResult}}</p>
           <p v-if="contactError" class="error" role="alert">{{contactError}}</p>
-        </form>
+        </AppForm>
       </div>
       <div class="contact-booking">
         <img :src="photo" alt="" aria-hidden="true">
         <div class="contact-booking-copy">
           <h2>Try a demo booking</h2>
           <p>Choose a service and time, then simulate your deposit. Use fictional contact details.</p>
-          <RouterLink class="button" to="/booking">Start a demo booking <span aria-hidden="true">↗</span></RouterLink>
+          <AppButton to="/booking">Start a demo booking <span aria-hidden="true">↗</span></AppButton>
         </div>
       </div>
     </div>
@@ -148,7 +150,7 @@ onMounted(load)
     </template>
     <template v-else-if="route.name==='Service'">
       <RouterLink class="text-link" to="/services">← All services</RouterLink>
-      <template v-if="detail"><h1>{{detail.name}}</h1><p class="lede">{{detail.description}}</p><p>{{detail.durationMinutes}} min · {{money(detail.priceKobo)}}</p><RouterLink class="button" :to="{path:'/booking',query:{service:detail.slug}}">Book this service ↗</RouterLink></template>
+      <template v-if="detail"><h1>{{detail.name}}</h1><p class="lede">{{detail.description}}</p><p>{{detail.durationMinutes}} min · {{money(detail.priceKobo)}}</p><AppButton :to="{path:'/booking',query:{service:detail.slug}}">Book this service ↗</AppButton></template>
     </template>
     <template v-else-if="route.name==='Studio'">
       <p class="eyebrow">Abuja</p><h1>The studio</h1><p class="lede">Reset is a fictional gender-neutral grooming and wellness studio.</p>

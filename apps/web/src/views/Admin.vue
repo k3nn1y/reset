@@ -1,11 +1,13 @@
 <script setup>
+import AppForm from '../components/AppForm.vue'
+import AppButton from '../components/AppButton.vue'
 defineOptions({name:'AdminPage'})
 import { computed,onMounted,ref,watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'
-import { formatTime,lagosDate,readFragment,request,session } from './api.js'
-import { clean,groups } from './admin-fields.js'
-import AppointmentCard from './AppointmentCard.vue'
-import AppModal from './AppModal.vue'
+import { formatTime,lagosDate,readFragment,request,session } from '../api.js'
+import { clean,groups } from '../admin-fields.js'
+import AppointmentCard from '../components/AppointmentCard.vue'
+import AppModal from '../components/AppModal.vue'
 const route=useRoute(),router=useRouter(),store=session()
 const sections={'':'Overview',appointments:'Appointments',customers:'Customers',specialists:'Specialists',categories:'Categories',services:'Services',schedules:'Schedules',integrations:'Integrations',settings:'Settings','audit-logs':'Audit log'}
 const appointmentFilters={all:'All appointments',active:'Active',completed:'Completed',cancelled:'Cancelled',expired:'Expired holds',no_show:'No-shows',payment_review:'Late payments & reviews'}
@@ -221,14 +223,14 @@ onMounted(async()=>{
         <template v-if="!section"><div class="people-grid"><article><h3>Customers</h3><p>{{data.customers}}</p></article><article><h3>Failed jobs</h3><p>{{data.failedJobs}}</p></article><article v-for="entry in data.appointments" :key="entry._id"><h3>{{entry._id.replaceAll('_',' ')}}</h3><p>{{entry.count}}</p></article></div></template>
         <template v-else-if="section==='appointments'">
           <RouterLink v-if="route.query.appointment" class="text-link" to="/admin/appointments">View all appointments</RouterLink>
-          <button v-if="writable" class="button small" @click="create=!create">{{create?'Close booking form':'Create booking'}}</button>
-          <form v-if="create" class="panel fields compact" @submit.prevent="addBooking">
+          <AppButton small v-if="writable" @click="create=!create">{{create?'Close booking form':'Create booking'}}</AppButton>
+          <AppForm v-if="create" class="panel compact" @submit.prevent="addBooking">
             <label>Service<select v-model="booking.serviceId" required><option value="">Choose service</option><option v-for="item in services.filter((item)=>item.active)" :key="item._id" :value="item._id">{{item.name}}</option></select></label>
             <label>Date<input v-model="booking.date" type="date" :min="lagosDate()" required></label>
             <label>Time (WAT)<select v-model="booking.choice" required><option value="">Choose time</option><option v-for="item in times" :key="item.start+item.specialistId" :value="item.start+'|'+item.specialistId">{{formatTime.format(new Date(item.start))}} · {{item.specialistName}}</option></select></label>
             <label>Name<input v-model.trim="booking.name" required minlength="2"></label><label>Email<input v-model.trim="booking.email" type="email" required></label>
-            <button class="button small" :disabled="busy">Create confirmed booking</button>
-          </form>
+            <AppButton small :disabled="busy" type="submit">Create confirmed booking</AppButton>
+          </AppForm>
           <p v-if="!data.items.length">No appointments{{appointmentFilter==='all'?'':' in this view'}}.</p>
           <AppointmentCard v-for="item in data.items" :key="item._id" :item="item" :rules="rules" admin :can-write="writable" @updated="update"/>
         </template>
@@ -237,7 +239,7 @@ onMounted(async()=>{
           <ul class="admin-list"><li v-for="item in data.items" :key="item._id"><button class="text-link" type="button" aria-haspopup="dialog" @click="editSchedule(item.specialist)">{{people.find((person)=>person._id===item.specialist)?.name || item.specialist}}</button><span>{{item.weekly.length}} working days · {{item.exceptions.length}} exceptions</span></li></ul>
           <label v-if="writable">Select specialist<select :value="scheduleSpec" @change="editSchedule($event.target.value)"><option value="">Choose specialist</option><option v-for="person in people" :key="person._id" :value="person._id">{{person.name}}</option></select></label>
           <AppModal v-if="scheduleSpec" ref="scheduleDialog" :title="'Schedule · '+(people.find((person)=>person._id===scheduleSpec)?.name || 'Specialist')" wide @request-close="closeSchedule">
-            <form class="fields panel" @submit.prevent="saveSchedule">
+            <AppForm class="panel" @submit.prevent="saveSchedule">
             <fieldset v-for="(rows,label) in {Weekly:weekly,Exceptions:exceptions}" :key="label"><legend>{{label}}</legend>
               <div v-for="(row,index) in rows" :key="index" class="schedule-row">
                 <label v-if="label==='Weekly'">Day<select v-model.number="row.day" :disabled="!writable"><option v-for="(day,i) in days" :key="day" :value="i">{{day}}</option></select></label>
@@ -253,21 +255,21 @@ onMounted(async()=>{
               <p v-if="error" class="error" role="alert">{{error}}</p>
               <div class="actions modal-actions">
                 <button class="text-link" type="button" :disabled="busy" @click="closeSchedule">{{writable?'Cancel':'Close'}}</button>
-                <button v-if="writable" class="button small" :disabled="busy">Save schedule</button>
+                <AppButton small v-if="writable" :disabled="busy" type="submit">Save schedule</AppButton>
               </div>
-            </form>
+            </AppForm>
           </AppModal>
         </template>
         <template v-else-if="section==='integrations'">
           <dl class="integration-list"><div><dt>Payments</dt><dd>{{data.payment}}</dd></div><div><dt>Email</dt><dd>{{data.email}}</dd></div><div><dt>Calendar</dt><dd>{{data.calendar}}</dd></div><div v-if="savedCalendarName"><dt>Saved studio calendar</dt><dd>{{savedCalendarName}}</dd></div></dl>
-          <div v-if="writable" class="actions"><button v-if="['Google disconnected','Google reconnect required'].includes(data.calendar)" class="button small" :disabled="busy" @click="google('connect')">{{data.calendar==='Google reconnect required'?'Reconnect Google Calendar':'Connect Google Calendar'}}</button><template v-if="data.calendar==='Google connected'"><button class="text-link" :disabled="busy" @click="google('disconnect')">Disconnect Google</button><label>Studio calendar<select v-model="calendar" :disabled="busy"><option value="">Choose calendar</option><option v-for="entry in calendars" :key="entry.id" :value="entry.id">{{entry.summary}}</option></select></label><button v-if="calendar && calendar!==data.calendarId" class="button small" :disabled="busy" @click="google('calendar')">{{busy?'Saving…':'Save calendar'}}</button></template><button v-if="data.calendarId && data.calendar==='Google connected'" class="text-link" :disabled="busy" @click="google('sync')">Queue calendar sync</button></div>
+          <div v-if="writable" class="actions"><AppButton small v-if="['Google disconnected','Google reconnect required'].includes(data.calendar)" :disabled="busy" @click="google('connect')">{{data.calendar==='Google reconnect required'?'Reconnect Google Calendar':'Connect Google Calendar'}}</AppButton><template v-if="data.calendar==='Google connected'"><button class="text-link" :disabled="busy" @click="google('disconnect')">Disconnect Google</button><label>Studio calendar<select v-model="calendar" :disabled="busy"><option value="">Choose calendar</option><option v-for="entry in calendars" :key="entry.id" :value="entry.id">{{entry.summary}}</option></select></label><AppButton small v-if="calendar && calendar!==data.calendarId" :disabled="busy" @click="google('calendar')">{{busy?'Saving…':'Save calendar'}}</AppButton></template><button v-if="data.calendarId && data.calendar==='Google connected'" class="text-link" :disabled="busy" @click="google('sync')">Queue calendar sync</button></div>
           <ul v-if="data.calendarSync?.length" class="admin-list" aria-label="Upcoming calendar sync status">
             <li v-for="entry in data.calendarSync" :key="entry._id"><span>{{entry._id}}</span><span>{{entry.count}}</span></li>
           </ul>
           <h3>Failed jobs</h3><p v-if="!data.failedJobs.length">No failed jobs.</p><ul class="admin-list"><li v-for="job in data.failedJobs" :key="job._id"><span>{{job.type}}</span><span>{{job.attempts}} attempts</span></li></ul>
         </template>
         <template v-else-if="fields.length">
-          <button v-if="writable && section!=='settings'" class="button small" :aria-haspopup="catalogueActions?'dialog':undefined" @click="edit()">Add {{section==='categories'?'category':section.slice(0,-1)}}</button>
+          <AppButton small v-if="writable && section!=='settings'" :aria-haspopup="catalogueActions?'dialog':undefined" @click="edit()">Add {{section==='categories'?'category':section.slice(0,-1)}}</AppButton>
           <ul v-if="section!=='settings'" class="admin-list">
             <li v-for="item in data.items" :key="item._id">
               <span>{{item.name}} · {{item.active?'Active':'Archived'}}<small v-if="section==='categories'" class="block">{{item.activeServices}} active · {{item.archivedServices}} archived services</small></span>
@@ -280,7 +282,7 @@ onMounted(async()=>{
             </li>
           </ul>
           <component :is="serviceModal?AppModal:'div'" v-if="editId" ref="serviceDialog" :title="serviceModal?(editId==='new'?'Add ':'Edit ')+recordType:undefined" @request-close="closeServiceEditor">
-          <form class="panel fields compact" @submit.prevent="save">
+          <AppForm class="panel compact" @submit.prevent="save">
             <label v-for="field in fields" :key="field.key" :class="{check:field.type==='checkbox'}">{{field.label}}
               <textarea v-if="field.type==='textarea'" v-model="form[field.key]" required :disabled="!writable"/>
               <select v-else-if="field.type==='category'" v-model="form[field.key]" required><option value="">Choose category</option><option v-for="entry in categories" :key="entry._id" :value="entry._id">{{entry.name}}</option></select>
@@ -292,16 +294,16 @@ onMounted(async()=>{
             <p v-if="serviceModal && error" class="error" role="alert">{{error}}</p>
             <div v-if="writable" class="actions" :class="{'modal-actions':serviceModal}">
               <button v-if="serviceModal" type="button" class="text-link" :disabled="busy" @click="closeServiceEditor">Cancel</button>
-              <button class="button small" :disabled="busy">{{serviceModal && editId==='new'?'Create '+recordType:'Save changes'}}</button>
+              <AppButton small :disabled="busy" type="submit">{{serviceModal && editId==='new'?'Create '+recordType:'Save changes'}}</AppButton>
             </div>
-          </form>
+          </AppForm>
           </component>
           <AppModal v-if="deleteTarget" ref="deleteDialog" :title="(deleteTarget.kind==='archive'?'Archive ':'Delete ')+recordType+'?'" @request-close="!busy && closeDeleteDialog()">
             <p>{{deleteTarget.kind==='archive'?'Archive':'Permanently delete'}} <strong>{{deleteTarget.item.name}}</strong>?</p>
             <p v-if="error" class="error" role="alert">{{error}}</p>
             <template #actions>
               <button class="text-link" type="button" autofocus :disabled="busy" @click="closeDeleteDialog">Cancel</button>
-              <button class="button small" type="button" :disabled="busy" @click="confirmCatalogueAction">{{busy?'Working…':(deleteTarget.kind==='archive'?'Archive ':'Delete ')+recordType}}</button>
+              <AppButton small type="button" :disabled="busy" @click="confirmCatalogueAction">{{busy?'Working…':(deleteTarget.kind==='archive'?'Archive ':'Delete ')+recordType}}</AppButton>
             </template>
           </AppModal>
         </template>
@@ -315,7 +317,7 @@ onMounted(async()=>{
       <p>Your edits will be lost if you close this form.</p>
       <template #actions>
         <button class="text-link" type="button" @click="discardChanges">Discard changes</button>
-        <button class="button small" type="button" autofocus @click="keepEditing">Keep editing</button>
+        <AppButton small type="button" autofocus @click="keepEditing">Keep editing</AppButton>
       </template>
     </AppModal>
   </section>

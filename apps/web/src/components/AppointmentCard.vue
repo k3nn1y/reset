@@ -1,7 +1,10 @@
 <script setup>
+import AppForm from './AppForm.vue'
+import AppButton from './AppButton.vue'
 import { computed,ref,watch } from 'vue'
 import { money } from '@reset/contracts'
-import { formatDate,formatTime,labels,lagosDate,request } from './api.js'
+import AppModal from './AppModal.vue'
+import { formatDate,formatTime,labels,lagosDate,request } from '../api.js'
 const props=defineProps({item:{type:Object,required:true},guest:String,admin:Boolean,canWrite:Boolean,rules:Object})
 const emit=defineEmits(['updated'])
 const mode=ref(''), date=ref(lagosDate()), times=ref([]), busy=ref(false), error=ref(''), selected=ref('')
@@ -12,6 +15,13 @@ const heading=computed(()=>{
   if (props.admin && status==='payment_review' && ['refund_pending','refunded'].includes(paymentStatus)) return 'Booking closed'
   return labels[status] || status
 })
+const canCancel=computed(()=>canChange.value && !props.item.balancePaidAt)
+const canRefund=computed(()=>props.admin && props.canWrite && props.item.status==='cancelled' && props.item.paymentStatus==='paid')
+function closeConfirmation() {
+  if (busy.value) return
+  error.value=''
+  mode.value=''
+}
 const base=()=> (props.admin?'/admin':'')+'/appointments/'+props.item._id
 let sequence=0
 async function load() {
@@ -63,7 +73,7 @@ async function change(kind) {
     <p>{{money(item.snapshot.priceKobo)}} total · {{money(item.snapshot.depositKobo)}} deposit<span v-if="item.balancePaidAt"> · Studio balance recorded</span></p>
     <div v-if="canChange" class="actions">
       <button class="text-link" :disabled="busy" @click="mode=mode==='reschedule'?'':'reschedule'">Reschedule</button>
-      <button v-if="!item.balancePaidAt" class="text-link" :disabled="busy" @click="mode=mode==='cancel'?'':'cancel'">Cancel appointment</button>
+      <button v-if="canCancel" type="button" class="text-link" :disabled="busy" aria-haspopup="dialog" @click="error='';mode='cancel'">Cancel appointment</button>
     </div>
     <p v-else-if="item.status==='confirmed' && !item.balancePaidAt && !admin">Late changes require studio review.</p>
     <div v-if="admin && canWrite && ['confirmed','completed'].includes(item.status)" class="actions">
@@ -71,14 +81,29 @@ async function change(kind) {
       <template v-if="item.status==='confirmed' && new Date(item.start)<=new Date()"><button class="text-link" :disabled="busy" @click="change('completed')">Mark completed</button><button class="text-link" :disabled="busy" @click="change('no_show')">Mark no show</button></template>
     </div>
     <p v-if="admin && item.paymentStatus">{{item.refundNeedsAttention?'Deposit refund needs attention':'Deposit '+item.paymentStatus.replaceAll('_',' ')}}</p>
-    <button v-if="admin && canWrite && item.status==='cancelled' && item.paymentStatus==='paid'" class="text-link" :disabled="busy" @click="mode=mode==='refund'?'':'refund'">Refund test deposit</button>
-    <div v-if="mode==='refund'"><p>Queue a full test deposit refund?</p><button type="button" class="button small" :disabled="busy" @click="change('refund')">Queue refund</button></div>
-    <div v-if="canChange && !item.balancePaidAt && mode==='cancel'"><p>Cancel this appointment? {{rules?.refundPolicy}}</p><button class="button small" :disabled="busy" @click="change('cancel')">Confirm cancellation</button> <button type="button" class="text-link" :disabled="busy" @click="mode=''">Keep appointment</button></div>
-    <form v-if="canChange && mode==='reschedule'" class="fields" @submit.prevent="change('reschedule')">
+    <AppButton v-if="canRefund" small :disabled="busy" aria-haspopup="dialog" @click="error='';mode='refund'">Refund test deposit</AppButton>
+    <AppModal v-if="canRefund && mode==='refund'" title="Refund the test deposit?" @request-close="closeConfirmation">
+      <p>Return {{money(item.snapshot.depositKobo)}} to the customer’s original test payment method?</p>
+      <p v-if="error" class="error" role="alert">{{error}}</p>
+      <template #actions>
+        <AppButton variant="text" :disabled="busy" autofocus @click="closeConfirmation">No</AppButton>
+        <AppButton small :disabled="busy" @click="change('refund')">{{busy?'Requesting refund…':'Yes'}}</AppButton>
+      </template>
+    </AppModal>
+    <AppModal v-if="canCancel && mode==='cancel'" title="Cancel this appointment?" @request-close="closeConfirmation">
+      <p>{{item.snapshot.name}} · {{formatDate.format(new Date(item.start))}} WAT</p>
+      <p v-if="rules?.refundPolicy">{{rules.refundPolicy}}</p>
+      <p v-if="error" class="error" role="alert">{{error}}</p>
+      <template #actions>
+        <AppButton variant="text" :disabled="busy" autofocus @click="closeConfirmation">Keep appointment</AppButton>
+        <AppButton small :disabled="busy" @click="change('cancel')">{{busy?'Cancelling…':'Confirm cancellation'}}</AppButton>
+      </template>
+    </AppModal>
+    <AppForm v-if="canChange && mode==='reschedule'" @submit.prevent="change('reschedule')">
       <label>New date<input v-model="date" type="date" :min="lagosDate()" required></label>
       <label>New time (WAT)<select v-model="selected" required><option value="">{{busy?'Loading…':times.length?'Choose a time':'No times available'}}</option><option v-for="entry in times" :key="entry.start+entry.specialistId" :value="entry.start+'|'+entry.specialistId">{{formatTime.format(new Date(entry.start))}} · {{entry.specialistName}}</option></select></label>
-      <button class="button small" :disabled="busy || !selected">Confirm new time</button>
-    </form>
-    <p v-if="error" class="error" role="alert">{{error}}</p>
+      <AppButton small :disabled="busy || !selected" type="submit">Confirm new time</AppButton>
+    </AppForm>
+    <p v-if="error && !['refund','cancel'].includes(mode)" class="error" role="alert">{{error}}</p>
   </article>
 </template>

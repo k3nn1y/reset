@@ -124,11 +124,11 @@
   .fields fieldset {min-width:0;padding:.4rem 0}
   .fields legend {font-size:.94rem;font-weight:640;padding-bottom:.45rem}
   .compact {max-width:38rem;margin-block:1rem}
-  .sign-in-page {max-width:30rem;padding-block:clamp(2.5rem,6vw,5.5rem)}
-  .sign-in-page h1 {margin:0 0 1.5rem;text-align:center}
-  .sign-in-page > .panel {margin:0;padding:clamp(1.25rem,4vw,2rem);gap:1rem}
-  .sign-in-page > :is(.error,.notice) {margin:0 0 1rem}
-  .sign-in-page .panel > .button {width:100%}
+  .auth-page {max-width:30rem;padding-block:clamp(2.5rem,6vw,5.5rem)}
+  .auth-page h1 {margin:0 0 1.5rem;text-align:center;font-size:clamp(1.65rem,9vw,3.9rem);white-space:nowrap}
+  .fields.form-centered {width:100%;max-width:30rem;margin:0 auto;padding:clamp(1.25rem,4vw,2rem);gap:1rem}
+  .auth-page > :is(.error,.notice) {margin:0 0 1rem}
+  .form-centered > .button {width:100%}
   .time-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(6.8rem,1fr));gap:.35rem;max-height:24rem;overflow:auto;padding:.3rem}
   .time-option {position:relative}
   .time-option input {position:absolute;opacity:0;inset:0}
