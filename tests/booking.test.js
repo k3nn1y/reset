@@ -1,7 +1,7 @@
 import mongoose from 'mongoose'
 import request from 'supertest'
 import { createHmac, randomUUID } from 'node:crypto'
-import { beforeAll, afterAll, expect, test, vi } from 'vitest'
+import { beforeAll, afterAll, describe, expect, test, vi } from 'vitest'
 import { mkdtemp, readFile, unlink, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,7 +14,7 @@ import { emailProvider, runJob } from '../apps/api/src/jobs.js'
 import { resendTestRecipients } from '../apps/api/src/providers.js'
 import bcrypt from 'bcryptjs'
 import { seal } from '../apps/api/src/core.js'
-import { Appointment, connect, Integration, Job, Lock, Notice, Payment, Service, User } from '../apps/api/src/models.js'
+import { Appointment, connect, Integration, Job, Lock, Notice, Payment, Schedule, Service, User } from '../apps/api/src/models.js'
 let mongo, service, person, date
 const api=request(app)
 const path='/api/v1'
@@ -646,4 +646,166 @@ test('admin appointment filters and pagination use scheduled time',async()=>{
   const linked=(await get({appointment:cancelled.id,status:'active'}).expect(200)).body.items
   expect(linked.map((item)=>item._id)).toEqual([cancelled.id])
   await get({status:'invalid'}).expect(400)
+})
+
+describe('late payment and refund recovery',()=>{
+  // Start a fresh request-rate window for these scenarios.
+  beforeAll(()=>vi.setSystemTime(Date.now()+61_000))
+  afterAll(()=>vi.useRealTimers())
+
+  for (const scenario of ['available','reserved','booked','released','cancelled after expiry','started','schedule changed']) {
+    test('late Paystack payment with slot '+scenario,async()=>{
+      const [time]=await times()
+      const item=(await hold(time.start).expect(201)).body
+      const {reference}=(await checkout(item).expect(200)).body
+      await Payment.updateOne({reference},{$set:{provider:'paystack'}})
+      await expire(item)
+      let replacement,previousExceptions
+      if (scenario==='reserved' || scenario==='booked') {
+        replacement=scenario==='reserved'?(await hold(time.start).expect(201)).body:(await confirmed(time.start)).item
+      }
+      if (scenario==='released') await api.post(path+'/appointments/'+item._id+'/release').set(headers(item.guestToken)).expect(200)
+      if (scenario==='cancelled after expiry') {
+        await Appointment.updateOne({_id:item._id},{$set:{status:'expired'}})
+        await api.post(path+'/payments/'+reference+'/abandon').set(headers(item.guestToken)).expect(200)
+      }
+      if (scenario==='started') await Appointment.updateOne({_id:item._id},{$set:{start:new Date(Date.now()-60_000)}})
+      if (scenario==='schedule changed') {
+        const schedule=await Schedule.findOne({specialist:person._id}).lean()
+        previousExceptions=schedule.exceptions
+        await Schedule.updateOne({_id:schedule._id},{$set:{exceptions:[{date,hours:[],breaks:[]}]}})
+      }
+      const success={status:'success',domain:'test',reference,amount:item.snapshot.depositKobo,currency:'NGN',id:55}
+      try {
+        const results=await Promise.all([settle(reference,success),settle(reference,success)])
+        const payment=await Payment.findOne({reference})
+        const expected={released:'checkout_cancelled','cancelled after expiry':'checkout_cancelled',started:'appointment_started'}[scenario] || 'slot_unavailable'
+        if (scenario==='available') {
+          expect(results.every((result)=>result.status==='confirmed')).toBe(true)
+          expect(payment.status).toBe('paid')
+          expect(await Lock.countDocuments({appointmentId:item._id,expiresAt:null})).toBe(item.snapshot.durationMinutes/15)
+        } else {
+          expect(results.every((result)=>result.status==='payment_review')).toBe(true)
+          expect(payment).toMatchObject({status:'refund_pending',refundReason:expected})
+          expect(await Job.countDocuments({key:'refund:'+reference})).toBe(1)
+          expect(await Job.countDocuments({key:'refund-pending:'+reference})).toBe(1)
+          expect(await Lock.countDocuments({appointmentId:item._id})).toBe(0)
+          if (replacement) expect(await Lock.countDocuments({appointmentId:replacement._id})).toBe(replacement.snapshot.durationMinutes/15)
+        }
+      } finally {
+        if (previousExceptions) await Schedule.updateOne({specialist:person._id},{$set:{exceptions:previousExceptions}})
+      }
+    })
+  }
+
+  test('only one late payer can reclaim the same expired slot',async()=>{
+    const [time]=await times()
+    async function expiredCheckout() {
+      const item=(await hold(time.start).expect(201)).body
+      const {reference}=(await checkout(item).expect(200)).body
+      await expire(item)
+      return {reference,status:'success',amount:item.snapshot.depositKobo,currency:'NGN'}
+    }
+    const first=await expiredCheckout()
+    const second=await expiredCheckout()
+    const results=await Promise.all([settle(first.reference,first),settle(second.reference,second)])
+    expect(results.map(({status})=>status).sort()).toEqual(['confirmed','payment_review'])
+    expect(await Job.countDocuments({key:{$in:[first,second].map(({reference})=>'refund:'+reference)}})).toBe(1)
+  })
+
+  test('automatic refund recovers from a rejected dispatch and a lost response with one provider refund',async()=>{
+    const [time]=await times()
+    const item=(await hold(time.start).expect(201)).body
+    const {reference}=(await checkout(item).expect(200)).body
+    await Payment.updateOne({reference},{$set:{provider:'paystack'}})
+    await api.post(path+'/appointments/'+item._id+'/release').set(headers(item.guestToken)).expect(200)
+    const verifyKey='verify-payment:'+reference
+    await Job.create({type:'verify-payment',key:verifyKey,payload:{reference},nextRun:new Date(0)})
+    let verifiedStatus='abandoned'
+    const refundReference='reset-'+reference
+    const refund={id:42,reference:refundReference,transaction:77,amount:item.snapshot.depositKobo,currency:'NGN',domain:'test',status:'processed'}
+    let sends=0
+    const original=config.paystack
+    config.paystack='fixture-only'
+    vi.stubGlobal('fetch',vi.fn(async (url,options)=>{
+      if (url.endsWith('/transaction/verify/'+reference)) {
+        return new Response(JSON.stringify({status:true,data:{...refund,id:77,reference,status:verifiedStatus}}))
+      }
+      if (options.method==='POST') {
+        expect(JSON.parse(options.body)).toEqual({transaction:reference,amount:item.snapshot.depositKobo,currency:'NGN',reference:refundReference})
+        sends++
+        if (sends===1) return new Response(JSON.stringify({status:false}),{status:503})
+        if (sends===2) throw new Error('Connection lost after provider accepted refund')
+        return new Response(JSON.stringify({status:false}),{status:409})
+      }
+      if (url.endsWith('/refund?reference='+refundReference)) return new Response(JSON.stringify({status:true,data:[refund]}))
+      expect(url.endsWith('/refund/42')).toBe(true)
+      return new Response(JSON.stringify({status:true,data:refund}))
+    }))
+    try {
+      await runJob()
+      expect(await Job.exists({key:verifyKey,state:'queued'})).toBeTruthy()
+      verifiedStatus='success'
+      await Job.updateOne({key:verifyKey},{$set:{nextRun:new Date(0)}})
+      await runJob()
+      expect(await Job.exists({key:verifyKey,state:'done'})).toBeTruthy()
+      const key='refund:'+reference
+      for (const expected of ['refund_pending','refund_pending','refunded']) {
+        await Job.updateOne({key},{$set:{nextRun:new Date(0)}})
+        expect(await runJob()).toBe(true)
+        expect((await Payment.findOne({reference})).status).toBe(expected)
+      }
+      expect(sends).toBe(3)
+      expect(await Job.exists({key,state:'done'})).toBeTruthy()
+      expect(await Job.countDocuments({key:'refund-confirmation:'+reference})).toBe(1)
+    } finally {
+      config.paystack=original
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('refund processed webhook verifies the existing refund without submitting another',async()=>{
+    const [time]=await times()
+    const item=(await hold(time.start).expect(201)).body
+    const {reference}=(await checkout(item).expect(200)).body
+    await Payment.updateOne({reference},{$set:{provider:'paystack'}})
+    await api.post(path+'/appointments/'+item._id+'/release').set(headers(item.guestToken)).expect(200)
+    await settle(reference,{reference,status:'success',amount:item.snapshot.depositKobo,currency:'NGN',domain:'test',id:77})
+    const prior={paystack:config.paystack,paystackWebhook:config.paystackWebhook}
+    Object.assign(config,{paystack:'fixture-only',paystackWebhook:null})
+    const refund={id:42,reference:'reset-'+reference,transaction:77,domain:'test',currency:'NGN',amount:item.snapshot.depositKobo,status:'processed'}
+    let providerStatus='processing'
+    const fetch=vi.fn(async (url,options)=>{
+      expect(options.method).toBe('GET')
+      if (url.endsWith('/refund?reference='+refund.reference)) return new Response(JSON.stringify({status:true,data:[refund]}))
+      expect(url.endsWith('/refund/42')).toBe(true)
+      return new Response(JSON.stringify({status:true,data:{...refund,status:providerStatus}}))
+    })
+    vi.stubGlobal('fetch',fetch)
+    try {
+      const raw=JSON.stringify({event:'refund.processed',data:{transaction_reference:reference,refund_reference:refund.reference,domain:'test'}})
+      const signature=createHmac('sha512',config.paystack).update(raw).digest('hex')
+      const deliver=(value)=>api.post(path+'/webhooks/paystack').set('x-paystack-signature',value).type('json').send(raw)
+      const key='refund-webhook:'+reference
+      await deliver('0'.repeat(128)).expect(401)
+      expect(await Job.exists({key})).toBeNull()
+      await Promise.all([deliver(signature).expect(200),deliver(signature).expect(200)])
+      expect(await Job.countDocuments({key})).toBe(1)
+      await Job.updateOne({key},{$set:{nextRun:new Date(0)}})
+      await runJob()
+      expect(await Payment.exists({reference,status:'refund_pending'})).toBeTruthy()
+      providerStatus='processed'
+      await Job.updateOne({key},{$set:{nextRun:new Date(0)}})
+      await runJob()
+      expect(await Payment.exists({reference,status:'refunded',refundId:'42'})).toBeTruthy()
+      await deliver(signature).expect(200)
+      await Job.updateOne({key:'refund:'+reference},{$set:{nextRun:new Date(0)}})
+      await runJob()
+      expect(fetch).toHaveBeenCalledTimes(3)
+      expect(await Job.countDocuments({key:'refund-confirmation:'+reference})).toBe(1)
+    } finally {
+      Object.assign(config,prior)
+      vi.unstubAllGlobals()
+    }
+  })
 })

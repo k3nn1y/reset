@@ -40,14 +40,18 @@ admin.get('/appointments',async (req,res)=>{
   }
   const filter=req.query.appointment?{_id:parse(objectId,req.query.appointment)}:filters[status]
   const result=await list(Appointment,req.query,filter,null,{start:1,_id:1})
-  const payments=await Payment.find({appointment:{$in:result.items.map((item)=>item._id)}},'appointment status reference').lean()
+  const payments=await Payment.find({appointment:{$in:result.items.map((item)=>item._id)}},'appointment status reference refundReason refundId').lean()
   const pendingKeys=payments.filter((payment)=>payment.status==='refund_pending').map((payment)=>'refund:'+payment.reference)
   const failedRefunds=pendingKeys.length?await Job.find({key:{$in:pendingKeys},state:'failed'},'key').lean():[]
   const failedKeys=new Set(failedRefunds.map(({key})=>key))
   const byAppointment=new Map(payments.map((payment)=>[String(payment.appointment),payment]))
   res.json({...result,items:result.items.map((item)=>{
     const payment=byAppointment.get(String(item._id))
-    return {...appointmentView(item),paymentStatus:payment?.status,refundNeedsAttention:failedKeys.has('refund:'+payment?.reference)}
+    return {
+      ...appointmentView(item),paymentStatus:payment?.status,refundReason:payment?.refundReason,
+      paymentReference:payment?.reference,refundId:payment?.refundId,
+      refundNeedsAttention:failedKeys.has('refund:'+payment?.reference)
+    }
   })})
 })
 admin.post('/appointments/:id/refund',async (req,res)=>{

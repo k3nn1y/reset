@@ -1,9 +1,9 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Router } from 'express'
-import { Appointment, Lock, Payment } from './models.js'
-import { appointmentView, owned, settle } from './booking.js'
+import { Appointment, Job, Payment } from './models.js'
+import { appointmentView, owned, releaseCheckout, settle } from './booking.js'
 import { config } from './config.js'
-import { enqueue, minutes, mutate, problem } from './core.js'
+import { enqueue, minutes, mutate, problem, transaction } from './core.js'
 import { objectId, parse } from './auth.js'
 import { paystack } from './providers.js'
 export const payments = Router()
@@ -50,17 +50,7 @@ payments.post('/appointments/:id/payment',async (req,res)=>{
 })
 payments.post('/appointments/:id/release',async (req,res)=>{
   parse(objectId,req.params.id)
-  const result=await mutate(req,async (session)=>{
-    const appointment=await owned(req.params.id,req,session)
-    if (['cancelled','expired'].includes(appointment.status)) return appointmentView(appointment)
-    if (appointment.status!=='pending_payment') throw problem(409,'release_unavailable','This hold can no longer be released.')
-    await Payment.updateOne({appointment:appointment.id,status:'pending'},{$set:{status:'abandoned'}},{session})
-    await Lock.deleteMany({appointmentId:appointment.id},{session})
-    appointment.set({status:'cancelled',holdExpiresAt:null})
-    appointment.version++
-    await appointment.save({session})
-    return appointmentView(appointment)
-  })
+  const result=await mutate(req,async (session)=>releaseCheckout(await owned(req.params.id,req,session),session))
   res.json(result)
 })
 payments.get('/payments/:reference/status',async (req,res)=>{
@@ -74,13 +64,14 @@ payments.get('/payments/:reference/status',async (req,res)=>{
       payment = await Payment.findById(payment.id)
     }
   }
-  res.json({status:payment.status,appointment:appointmentView(appointment)})
+  const refundNeedsAttention=payment.status==='refund_pending' &&
+    Boolean(await Job.exists({key:'refund:'+payment.reference,state:'failed'}))
+  res.json({status:payment.status,appointment:appointmentView(appointment),refundNeedsAttention})
 })
 payments.post('/payments/:reference/abandon',async (req,res)=>{
   const payment=await Payment.findOne({reference:req.params.reference})
   if (!payment) throw problem(404,'not_found','Payment not found.')
-  await owned(payment.appointment,req)
-  const appointment=await settle(payment.reference,{status:'abandoned',reference:payment.reference,amount:payment.amountKobo,currency:payment.currency,domain:'test'},{cancelledByCustomer:true})
+  const appointment=await transaction(async (session)=>releaseCheckout(await owned(payment.appointment,req,session),session))
   const latest=await Payment.findById(payment.id)
   res.json({status:latest.status,appointment})
 })
@@ -110,6 +101,12 @@ payments.post('/webhooks/paystack',async (req,res)=>{
   if (req.body?.event==='charge.success' && typeof req.body.data?.reference==='string') {
     const payment = await Payment.findOne({reference:req.body.data.reference,provider:'paystack'})
     if (payment) await enqueue('verify-payment','webhook:'+payment.reference,{reference:payment.reference})
+  }
+  if (req.body?.event==='refund.processed' && typeof req.body.data?.transaction_reference==='string') {
+    const payment=await Payment.findOne({
+      reference:req.body.data.transaction_reference,provider:'paystack',status:'refund_pending'
+    },'reference').lean()
+    if (payment) await enqueue('verify-refund','refund-webhook:'+payment.reference,{reference:payment.reference})
   }
   res.json({accepted:true})
 })

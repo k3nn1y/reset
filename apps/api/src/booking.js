@@ -158,9 +158,9 @@ export async function bookingJobs(appointment,type,session) {
 }
 export async function paymentNotice(appointment,type,reference,session) {
   await bookingNotice(appointment,type,reference,session)
-  if (['deposit','refund'].includes(type)) {
+  if (['deposit','refund','refund-pending'].includes(type)) {
     const mailType=type==='refund'?'refund-confirmation':type
-    await enqueue(mailType,mailType+':'+reference,bookingPayload(appointment),session)
+    await enqueue(mailType,mailType+':'+reference,{...bookingPayload(appointment),reference},session)
   }
 }
 export async function changeBooking(req,session,kind,admin=false) {
@@ -187,14 +187,39 @@ export async function changeBooking(req,session,kind,admin=false) {
   await bookingJobs(appointment,kind==='cancel'?'cancellation':'reschedule',session)
   return appointmentView(appointment)
 }
-export async function settle(reference,verified,{cancelledByCustomer=false}={}) {
+export async function releaseCheckout(appointment,session) {
+  if (appointment.status==='cancelled') return appointmentView(appointment)
+  if (!['pending_payment','expired'].includes(appointment.status)) throw problem(409,'release_unavailable','This hold can no longer be released.')
+  await Payment.updateOne({appointment:appointment.id,status:'pending'},{$set:{status:'abandoned'}},{session})
+  await Lock.deleteMany({appointmentId:appointment.id},{session})
+  appointment.set({status:'cancelled',holdExpiresAt:null})
+  appointment.version++
+  await appointment.save({session})
+  return appointmentView(appointment)
+}
+async function automaticRefundReason(appointment,session) {
+  if (appointment.status==='cancelled') return 'checkout_cancelled'
+  if (appointment.start<=new Date()) return 'appointment_started'
+  if (!['pending_payment','expired'].includes(appointment.status)) return 'slot_unavailable'
+  if (appointment.status==='pending_payment' && appointment.holdExpiresAt>new Date()) return null
+  try {
+    const {available}=await candidates({
+      serviceId:appointment.service,specialistId:appointment.specialist,date:localDate(appointment.start)
+    },session,appointment.id,appointment.snapshot.durationMinutes)
+    return available.some(({start,end})=>+start===+appointment.start && +end===+appointment.end)?null:'slot_unavailable'
+  } catch (error) {
+    if (error.code!=='not_found') throw error
+    return 'slot_unavailable'
+  }
+}
+export async function settle(reference,verified) {
   return transaction(async (session)=>{
     const payment = await Payment.findOne({reference}).session(session)
     if (!payment) return null
     const appointment = await Appointment.findById(payment.appointment).session(session)
     if (!['pending','failed','abandoned'].includes(payment.status)) return appointmentView(appointment)
     // Paystack can report an initialized checkout as abandoned before the customer pays.
-    if (payment.provider==='paystack' && verified.status==='abandoned' && !cancelledByCustomer && appointment.status==='pending_payment' && appointment.holdExpiresAt>new Date()) return appointmentView(appointment)
+    if (payment.provider==='paystack' && verified.status==='abandoned' && appointment.status==='pending_payment' && appointment.holdExpiresAt>new Date()) return appointmentView(appointment)
     const successful=verified.status==='success'
     const failed=['failed','abandoned'].includes(verified.status)
     if (!successful && (!failed || payment.status!=='pending')) return appointmentView(appointment)
@@ -207,17 +232,20 @@ export async function settle(reference,verified,{cancelledByCustomer=false}={}) 
       if (appointment.status==='pending_payment') appointment.status='expired'
     } else {
       if (verified.id) payment.providerTransactionId=String(verified.id)
-      try {
-        if (!['pending_payment','expired'].includes(appointment.status) || appointment.start<=new Date()) throw conflict()
-        const expiry = appointment.holdExpiresAt
-        // Reclamation must happen before changing the appointment in this transaction.
-        if (expiry<=new Date()) await reclaim(appointment.specialist,appointment.start,appointment.end,session,new Date())
-        await acquire(appointment,session)
-        appointment.status = 'confirmed'
-        payment.status = 'paid'
-      } catch (error) {
-        if (error.code!=='slot_unavailable') throw error
-        payment.status = 'refund_pending'
+      let reason=await automaticRefundReason(appointment,session)
+      if (!reason) {
+        try { await acquire(appointment,session) }
+        catch (error) {
+          if (error.code!=='slot_unavailable') throw error
+          reason='slot_unavailable'
+        }
+      }
+      if (!reason) {
+        appointment.status='confirmed'
+        payment.status='paid'
+      } else {
+        payment.status='refund_pending'
+        payment.refundReason=reason
         appointment.status = 'payment_review'
         await enqueue('refund','refund:'+reference,{reference},session)
       }

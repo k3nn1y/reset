@@ -236,7 +236,7 @@ test('admin confirms a test deposit refund in the shared modal',async({page})=>{
   await expect(trigger).toHaveCount(0)
   expect(refundRequests).toBe(1)
   item.paymentStatus='refunded'
-  await page.reload()
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('focus')))
   await expect(page.getByText('Deposit refunded')).toBeVisible()
 })
 

@@ -16,6 +16,7 @@ const services=ref([]), people=ref([]), rules=ref(null)
 const serviceId=ref(''), specialistId=ref(''), date=ref(lagosDate()), choice=ref(null)
 const times=ref([]), contact=ref({name:'',email:''}), appointment=ref(null), checkout=ref(null)
 const savedConfirmationUnavailable=ref(false)
+const refundNeedsAttention=ref(false)
 const paymentStatus=ref(null), checkingPayment=ref(false), releaseNotice=ref(''), statusUnavailable=ref(false)
 const busy=ref(false), looking=ref(false), error=ref(''), slotError=ref(''), now=ref(Date.now()), fetched=ref(false)
 const service=computed(()=>services.value.find((entry)=>entry._id===serviceId.value))
@@ -25,6 +26,7 @@ const countdown=computed(()=>Math.floor(remaining.value/60)+':'+String(remaining
 const locked=computed(()=>appointment.value?.status==='pending_payment' && remaining.value>0)
 const paymentView=computed(()=>{
   if (paymentStatus.value==='refunded') return {title:'Deposit refunded',message:'Your deposit was refunded. You can book a new visit.'}
+  if (paymentStatus.value==='refund_pending' && refundNeedsAttention.value) return {title:'Refund under review',message:'The studio needs to check this refund. You can still book another visit.'}
   if (paymentStatus.value==='refund_pending') return {title:'Refund in progress',message:'Track your refund here. You can book another visit while the refund is processed.'}
   if (appointment.value.status==='confirmed') return {title:'Your booking is confirmed',message:'Your deposit was received. The remaining balance is due at the studio.'}
   if (appointment.value.status==='payment_review') return {title:'Payment under review',message:'The studio will check your payment before confirming a booking.'}
@@ -40,7 +42,7 @@ const canCheckPayment=computed(()=>checkout.value?.mode==='paystack' &&
     (!locked.value && ['pending_payment','expired'].includes(appointment.value?.status) && !['failed','abandoned'].includes(paymentStatus.value))))
 const shouldRefreshPayment=computed(()=>checkout.value?.mode==='paystack' &&
   (locked.value || canCheckPayment.value || paymentStatus.value==='refund_pending' ||
-    (appointment.value?.status==='cancelled' && ['abandoned','pending',null].includes(paymentStatus.value))))
+    (['cancelled','expired'].includes(appointment.value?.status) && ['abandoned','pending',null].includes(paymentStatus.value))))
 const latest=computed(()=>lagosDate(new Date(Date.now()+(rules.value?.horizonDays??30)*86_400_000)))
 const price=computed(()=>appointment.value?.snapshot.priceKobo ?? service.value?.priceKobo ?? 0)
 const deposit=computed(()=>appointment.value?.snapshot.depositKobo ?? Math.round(price.value*depositRate/100))
@@ -184,13 +186,14 @@ function simulate() {
   })
 }
 function saveCheckout() {
-  const saved=JSON.stringify({guest,appointment:appointment.value,checkout:checkout.value,status:paymentStatus.value})
+  const saved=JSON.stringify({guest,appointment:appointment.value,checkout:checkout.value,status:paymentStatus.value,refundNeedsAttention:refundNeedsAttention.value})
   sessionStorage.setItem('reset-checkout',saved)
   return saved
 }
 function acceptPaymentState(result) {
   appointment.value=result.appointment
   paymentStatus.value=result.status
+  refundNeedsAttention.value=Boolean(result.refundNeedsAttention)
   saveCheckout()
 }
 function stopPoll() {
@@ -243,6 +246,7 @@ async function restorePayment() {
     savedConfirmationUnavailable.value=false
   } else appointment.value=previous
   checkout.value=saved.checkout
+  refundNeedsAttention.value=Boolean(saved.refundNeedsAttention)
   paymentStatus.value=saved.status ?? (previous.status==='confirmed'?'paid':null)
   saveCheckout()
   if (checkout.value?.mode==='paystack' && (route.query.payment || shouldRefreshPayment.value)) startPoll()

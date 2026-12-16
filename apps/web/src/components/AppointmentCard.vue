@@ -12,7 +12,7 @@ const canChange=computed(()=>props.item.status==='confirmed' &&
   (props.admin?props.canWrite:Date.parse(props.item.start)-Date.now()>=(props.rules?.changeHours??24)*3_600_000))
 const heading=computed(()=>{
   const {status,paymentStatus}=props.item
-  if (props.admin && status==='payment_review' && ['refund_pending','refunded'].includes(paymentStatus)) return 'Booking closed'
+  if (status==='payment_review' && ['refund_pending','refunded'].includes(paymentStatus)) return 'Booking closed'
   return labels[status] || status
 })
 const canCancel=computed(()=>canChange.value && !props.item.balancePaidAt)
@@ -21,6 +21,11 @@ function closeConfirmation() {
   if (busy.value) return
   error.value=''
   mode.value=''
+}
+const refundReasons={
+  checkout_cancelled:'Payment arrived after checkout was cancelled.',
+  appointment_started:'Payment was verified after the appointment start time.',
+  slot_unavailable:'The original time could no longer be booked.'
 }
 const base=()=> (props.admin?'/admin':'')+'/appointments/'+props.item._id
 let sequence=0
@@ -80,7 +85,13 @@ async function change(kind) {
       <button v-if="!item.balancePaidAt" class="text-link" :disabled="busy" @click="change('balance')">Record balance paid</button>
       <template v-if="item.status==='confirmed' && new Date(item.start)<=new Date()"><button class="text-link" :disabled="busy" @click="change('completed')">Mark completed</button><button class="text-link" :disabled="busy" @click="change('no_show')">Mark no show</button></template>
     </div>
-    <p v-if="admin && item.paymentStatus">{{item.refundNeedsAttention?'Deposit refund needs attention':'Deposit '+item.paymentStatus.replaceAll('_',' ')}}</p>
+    <p v-if="item.paymentStatus">{{item.refundNeedsAttention?'Deposit refund needs attention':'Deposit '+item.paymentStatus.replaceAll('_',' ')}}</p>
+    <p v-if="admin && refundReasons[item.refundReason]">{{refundReasons[item.refundReason]}}</p>
+    <details v-if="admin && item.paymentReference && ['refund_pending','refunded'].includes(item.paymentStatus)">
+      <summary>Payment and refund references</summary>
+      <p class="break-all">Payment {{item.paymentReference}}</p>
+      <p v-if="item.refundId">Refund {{item.refundId}}</p>
+    </details>
     <AppButton v-if="canRefund" small :disabled="busy" aria-haspopup="dialog" @click="error='';mode='refund'">Refund test deposit</AppButton>
     <AppModal v-if="canRefund && mode==='refund'" title="Refund the test deposit?" @request-close="closeConfirmation">
       <p>Return {{money(item.snapshot.depositKobo)}} to the customer’s original test payment method?</p>

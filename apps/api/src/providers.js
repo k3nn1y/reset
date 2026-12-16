@@ -6,7 +6,7 @@ async function providerRequest(url,{body,method='GET',headers={}}={}) {
 }
 async function pay(path,options={}) {
   const result = await providerRequest('https://api.paystack.co/'+path,{...options,headers:{Authorization:'Bearer '+config.paystack}})
-  if (result.status>=300 || !result.data?.status) throw problem(502,'payment_provider','The test payment provider could not complete the request.')
+  if (result.status>=300 || !result.data?.status) throw Object.assign(problem(502,'payment_provider','The test payment provider could not complete the request.'),{providerStatus:result.status})
   return result.data.data
 }
 export const paystack = {
@@ -15,7 +15,10 @@ export const paystack = {
     return pay('transaction/initialize',{method:'POST',body:{email,amount:payment.amountKobo,currency:'NGN',reference:payment.reference,callback_url:config.origin+'/booking?payment='+encodeURIComponent(payment.reference)}})
   },
   verify(reference) { return pay('transaction/verify/'+encodeURIComponent(reference)) },
-  refund(reference) { return pay('refund',{method:'POST',body:{transaction:reference}}) },
+  refund(payment,reference) {
+    return pay('refund',{method:'POST',body:{transaction:payment.reference,amount:payment.amountKobo,currency:payment.currency,reference}})
+  },
+  findRefunds(filter) { return pay('refund?'+new URLSearchParams(filter)) },
   checkRefund(id) { return pay('refund/'+encodeURIComponent(id)) }
 }
 export const resendTestRecipients = Object.freeze(['delivered@resend.dev','bounced@resend.dev','complained@resend.dev'])

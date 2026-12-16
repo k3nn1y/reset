@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import { config } from './config.js'
-import { Appointment, Category, Service, Specialist, User } from './models.js'
+import { Appointment, Category, Service, Specialist, User, Payment } from './models.js'
 import { auth, email, name, objectId, parse, requireUser, sessionUser, userView } from './auth.js'
 import { admin, bookingSchema, list, targetSchema } from './admin.js'
 import { appointmentView, attachGuest, availability, changeBooking, createBooking, owned, rescheduleAvailability } from './booking.js'
@@ -85,7 +85,11 @@ api.patch('/me',requireUser,async (req,res)=>{
 api.get('/me/appointments',requireUser,async (req,res)=>{
   const filter={customer:req.user.sub,...(req.query.appointment?{_id:parse(objectId,req.query.appointment)}:{})}
   const result=await list(Appointment,req.query,filter)
-  res.json({...result,items:result.items.map(appointmentView)})
+  const refunds=await Payment.find({
+    appointment:{$in:result.items.map((item)=>item._id)},status:{$in:['refund_pending','refunded']}
+  },'appointment status').lean()
+  const statusByAppointment=new Map(refunds.map((payment)=>[String(payment.appointment),payment.status]))
+  res.json({...result,items:result.items.map((item)=>({...appointmentView(item),paymentStatus:statusByAppointment.get(String(item._id))}))})
 })
 api.post('/appointments/hold',async (req,res)=>{
   req.body=parse(bookingSchema,req.body)

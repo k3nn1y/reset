@@ -11,7 +11,7 @@ import { adminNotice, bookingNotice } from './notifications.js'
 const when=new Intl.DateTimeFormat('en-NG',{dateStyle:'full',timeStyle:'short',timeZone:timezone})
 const escape=(value)=>value.replace(/[&<>"']/g,(char)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char])
 const link=(path,token)=>config.origin+path+(token?'#'+encodeURIComponent(token):'')
-const subjects={confirmation:'Your Reset appointment is confirmed',reschedule:'Your Reset appointment has changed',cancellation:'Your Reset appointment was cancelled',deposit:'Your Reset deposit is confirmed','refund-confirmation':'Your Reset refund is confirmed'}
+const subjects={confirmation:'Your Reset appointment is confirmed',reschedule:'Your Reset appointment has changed',cancellation:'Your Reset appointment was cancelled',deposit:'Your Reset deposit is confirmed','refund-confirmation':'Your Reset refund is confirmed','refund-pending':'Your Reset deposit refund was requested'}
 async function capture(message) {
   await mkdir(dirname(config.capture),{recursive:true})
   const prior=await readFile(config.capture,'utf8').catch((error)=>{if(error.code==='ENOENT') return ''; throw error})
@@ -54,11 +54,13 @@ async function mail(job) {
   } else {
     const appointment=await Appointment.findById(id)
     if (!appointment || (job.type==='reminder' && !validReminder(appointment,{version,offset:job.payload.offset}))) return
-    if (!['cancellation','refund-confirmation','deposit'].includes(job.type) && appointment.status==='cancelled') return
+    if (!['cancellation','refund-confirmation','refund-pending','deposit'].includes(job.type) && appointment.status==='cancelled') return
     to=appointment.contact.email
     subject=job.type==='reminder'?(job.payload.offset===2?'Your Reset appointment is in two hours':job.payload.offset && job.payload.offset!==24?'Your Reset appointment is coming up':'Your Reset appointment is tomorrow'):subjects[job.type]
     text=subject+'\n'+appointment.snapshot.name+' · '+when.format(appointment.start)+' WAT'
     if (job.type==='deposit') text+='\n'+money(appointment.snapshot.depositKobo)
+    if (job.type==='refund-pending' && !await Payment.exists({reference:job.payload.reference,status:'refund_pending'})) return
+    if (job.type==='refund-pending') text+='\nYour deposit refund is being processed. We will confirm when it is complete.'
     if (job.type==='refund-confirmation') text+='\nRefunded to your original payment method: '+money(appointment.snapshot.depositKobo)
     const guestLink=guestToken && !appointment.customer
     target=link(guestLink?'/manage/'+id:'/account',guestLink?unseal(guestToken):null)
@@ -114,11 +116,10 @@ async function verify(job) {
   const payment=await Payment.findOne({reference:job.payload.reference,provider:'paystack',status:{$in:['pending','failed','abandoned']}})
   if (!payment) return
   const verified=await paystack.verify(payment.reference)
-  if (['success','failed','abandoned'].includes(verified.status)) {
-    const appointment=await settle(payment.reference,verified)
-    if (verified.status!=='abandoned' || appointment?.status!=='pending_payment') return
-  }
-  if (payment.status==='pending' && +payment.createdAt+hours(1)>Date.now()) throw new Error('Payment verification pending')
+  const appointment=await settle(payment.reference,verified)
+  if (verified.status==='success' || !appointment) return
+  const end=+new Date(appointment.start)+hours(24)
+  if (Date.now()<end) return {nextRun:new Date(Math.min(end,Date.now()+(appointment.status==='pending_payment'?60_000:15*60_000)))}
 }
 async function finishRefund(payment,refundId) {
   await transaction(async (session)=>{
@@ -131,24 +132,40 @@ async function finishRefund(payment,refundId) {
 async function refund(job) {
   const payment=await Payment.findOne({reference:job.payload.reference,status:'refund_pending'})
   if (!payment) return
+  const verifyOnly=job.type==='verify-refund'
+  if (verifyOnly && payment.provider!=='paystack') return
   if (payment.provider==='mock') return finishRefund(payment,'mock-'+payment.reference)
+  const transactionId=payment.providerTransactionId || String((await paystack.verify(payment.reference)).id)
+  const matchesPayment=(result)=>result.domain==='test' && result.amount===payment.amountKobo &&
+    result.currency===payment.currency && String(result.transaction)===transactionId
   let refundId=payment.refundId
   if (!refundId) {
-    // Preserve the dispatch marker if the response is lost. A second request could double-refund.
-    if (job.payload.refundRequested) throw new Error('Paystack refund requires manual reconciliation')
-    const update=await Job.updateOne({_id:job.id,leaseId:job.leaseId,'payload.refundRequested':{$ne:true}},{$set:{'payload.refundRequested':true}})
-    if (!update.modifiedCount) throw new Error('Refund dispatch lease changed')
-    const result=await paystack.refund(payment.reference)
-    if (!result.id) throw new Error('Refund response needs review')
+    let result
+    if (job.payload.refundRequested) {
+      // Older jobs may have sent a refund before Reset assigned its own reference.
+      const refunds=await paystack.findRefunds({transaction:transactionId})
+      const matching=refunds.filter(matchesPayment)
+      if (matching.length!==1) throw new Error('Legacy Paystack refund requires reconciliation')
+      result=matching[0]
+    } else {
+      const reference='reset-'+payment.reference.toLowerCase()
+      if (!verifyOnly) {
+        try { result=await paystack.refund(payment,reference) }
+        catch (error) { if (error.providerStatus!==409) throw error }
+      }
+      if (!result) {
+        const refunds=await paystack.findRefunds({reference})
+        result=refunds.find((entry)=>entry.reference?.toLowerCase()===reference && matchesPayment(entry))
+      }
+    }
+    if (!result?.id) throw new Error('Refund response needs review')
     refundId=String(result.id)
-    await Payment.updateOne({_id:payment.id},{$set:{refundId}})
+    await Payment.updateOne({_id:payment.id,status:'refund_pending'},{$set:{refundId}})
   }
   const result=await paystack.checkRefund(refundId)
-  const transactionId=payment.providerTransactionId || String((await paystack.verify(payment.reference)).id)
-  if (result.status!=='processed' || String(result.id)!==refundId || result.domain!=='test'
-    || result.amount!==payment.amountKobo || result.currency!==payment.currency || String(result.transaction)!==transactionId) {
-    throw new Error('Refund requires reconciliation')
-  }
+  if (String(result.id)!==refundId || !matchesPayment(result)) throw new Error('Refund requires reconciliation')
+  if (!verifyOnly && ['pending','processing'].includes(result.status)) return {nextRun:new Date(Date.now()+15*60_000)}
+  if (result.status!=='processed') throw new Error('Refund requires reconciliation')
   await finishRefund(payment,refundId)
 }
 async function revoke(job) {
@@ -169,10 +186,14 @@ export async function runJob() {
   const leaseId=randomUUID()
   const job=await Job.findOneAndUpdate({$or:[{state:'queued',nextRun:{$lte:now}},{state:'running',leaseUntil:{$lte:now}}]},{$set:{state:'running',leaseId,leaseUntil:new Date(+now+120_000)},$inc:{attempts:1}},{sort:{nextRun:1},returnDocument:'after'})
   if (!job) return false
-  const handlers={calendar,contact:contactMail,'reminder-notice':reminderNotice,'verify-payment':verify,refund,'google-revoke':revoke}
+  const handlers={calendar,contact:contactMail,'reminder-notice':reminderNotice,'verify-payment':verify,refund,'verify-refund':refund,'google-revoke':revoke}
   const filter={_id:job.id,leaseId}
   try {
     const delivery=await (handlers[job.type] || mail)(job)
+    if (delivery?.nextRun) {
+      await Job.updateOne(filter,{$set:{state:'queued',nextRun:delivery.nextRun,attempts:0},$unset:{leaseUntil:1,leaseId:1}})
+      return true
+    }
     const outcome=delivery ? {emailStatus:delivery.status,...(delivery.providerId?{emailProviderId:delivery.providerId}:{})} : {}
     await Job.updateOne(filter,{$set:{state:'done',...outcome},$unset:{leaseUntil:1,leaseId:1,payload:1}})
   } catch (error) {
