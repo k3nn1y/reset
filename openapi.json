@@ -1573,6 +1573,10 @@
                         "review"
                       ]
                     },
+                    "refundNeedsAttention": {
+                      "type": "boolean",
+                      "description": "The pending refund requires reconciliation after verification retries failed."
+                    },
                     "appointment": {
                       "$ref": "#/components/schemas/Appointment"
                     }
@@ -1674,6 +1678,7 @@
     "/webhooks/paystack": {
       "post": {
         "summary": "Accept a signed Paystack event for server verification",
+        "description": "Queues server verification for charge.success and refund.processed events.",
         "parameters": [
           {
             "name": "x-paystack-signature",

@@ -2,7 +2,7 @@
 import AppForm from '../components/AppForm.vue'
 import AppButton from '../components/AppButton.vue'
 defineOptions({name:'AdminPage'})
-import { computed,onMounted,ref,watch } from 'vue'
+import { computed,onMounted,onUnmounted,ref,watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'
 import { formatTime,lagosDate,readFragment,request,session } from '../api.js'
 import { clean,groups } from '../admin-fields.js'
@@ -81,6 +81,34 @@ function editSchedule(id) {
   exceptions.value=scheduleRows(record?.exceptions || [])
   scheduleBaseline=scheduleDraft()
 }
+function listQuery(active) {
+  const query=new URLSearchParams({page:page.value})
+  if (active==='appointments') {
+    if (route.query.appointment) query.set('appointment',route.query.appointment)
+    else query.set('status',appointmentFilter.value)
+  }
+  return query
+}
+let refundPoll,refundRequest
+async function refreshPendingRefunds() {
+  const current=data.value
+  if (document.hidden || busy.value || refundRequest || section.value!=='appointments' ||
+      store.user?.role!=='admin' || !current?.items?.some((item)=>item.paymentStatus==='refund_pending')) return
+  const controller=new AbortController()
+  refundRequest=controller
+  try {
+    const result=await request('/admin/appointments?'+listQuery('appointments'),{signal:controller.signal})
+    if (controller.signal.aborted || data.value!==current || section.value!=='appointments' || store.user?.role!=='admin') return
+    const latestById=new Map(result.items.map((item)=>[item._id,item]))
+    current.items=current.items.map((item)=>{
+      const latest=latestById.get(item._id)
+      if (item.paymentStatus!=='refund_pending' || !latest) return item
+      const {paymentStatus,refundNeedsAttention,refundId}=latest
+      return {...item,paymentStatus,refundNeedsAttention,refundId}
+    })
+  } catch { /* Keep the current view and retry on the next refresh. */ }
+  finally { refundRequest=null }
+}
 async function fetchData() {
   if (store.user?.role!=='admin') return
   const marker=++sequence
@@ -88,7 +116,7 @@ async function fetchData() {
   if (!Object.hasOwn(sections,active)) {data.value=null;return}
   busy.value=true;error.value='';notice.value='';data.value=null;editId.value=null;create.value=false;scheduleSpec.value=''
   try {
-    const query=new URLSearchParams({page:page.value,...(active==='appointments'?(route.query.appointment?{appointment:route.query.appointment}:{status:appointmentFilter.value}):{})})
+    const query=listQuery(active)
     const [result,config,policy]=await Promise.all([request('/admin/'+(active || 'analytics')+'?'+query),request('/admin/integrations'),request('/policy')])
     if (marker!==sequence) return
     if (active==='appointments' && page.value>1 && !result.items.length) {
@@ -189,6 +217,17 @@ function google(actionName) {
   }
   return action(()=>request('/admin/integrations/google/'+actionName,{method:'POST',body:{}}))
 }
+onMounted(()=>{
+  refundPoll=setInterval(refreshPendingRefunds,15_000)
+  document.addEventListener('visibilitychange',refreshPendingRefunds)
+  window.addEventListener('focus',refreshPendingRefunds)
+})
+onUnmounted(()=>{
+  clearInterval(refundPoll)
+  refundRequest?.abort()
+  document.removeEventListener('visibilitychange',refreshPendingRefunds)
+  window.removeEventListener('focus',refreshPendingRefunds)
+})
 onMounted(async()=>{
   if (section.value!=='integrations') return
   if (route.query.error) {
